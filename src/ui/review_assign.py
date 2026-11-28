@@ -2,7 +2,8 @@
 
 구성: 상태 카드, 환자 검색·등록일 달력, 미배정/배정 완료 탭 검사 표, 배정 창, 검토자 업무 현황
 권한: 체크박스와 배정 버튼은 업무 담당자(ADMIN)에게만 보인다.
-저장: services.review.assign_reviewer. 이력 저장만 실패하면 세션에 남겼다가 다음 배정 때 다시 저장한다.
+저장: services.review.assign_reviewer. 이력 저장만 실패하면 세션에 남겼다가
+      다음 배정 때 services.review.save_pending_history로 다시 저장한다.
 
 app.py는 render(current_user)를 호출하고, 반환된 ReviewAssignEvent로 로그아웃을 처리한다.
 왼쪽 사이드바는 app.py가 components.sidebar.render로 그린다.
@@ -12,13 +13,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 
 import streamlit as st
 
-from src.exception import AppError, ConflictError, StorageError
+from src.exception import AppError, ConflictError
 from src.ui import case_list as _list
 from src.ui.case_list import (
     CALENDAR_PRESETS,
@@ -47,10 +48,6 @@ TAB_STATUS = {TAB_UNASSIGNED: STATUS_UNASSIGNED, TAB_ASSIGNED: STATUS_ASSIGNED}
 
 # 업무 현황의 남은 검토 = 배정 완료 + 검토 중
 PENDING_STATUSES = frozenset({STATUS_ASSIGNED, STATUS_REVIEWING})
-
-# 배정 이력 저장 재시도 횟수와 간격(초)
-HISTORY_SAVE_ATTEMPTS = 3
-HISTORY_RETRY_SECONDS = 0.3
 
 # 검토 담당자 목록 캐시 시간(초)
 REVIEWER_CACHE_SECONDS = 30
@@ -147,26 +144,12 @@ class AssignTarget:
 
 
 @dataclass(frozen=True)
-class AssignRequest:
-    """배정하기로 저장할 내용."""
-
-    case_id: str
-    reviewer_uid: str  # 새 담당 검토자
-    previous_uid: str  # 기존 검토자 (신규 배정이면 "")
-    reassign: bool
-
-
-@dataclass(frozen=True)
 class AssignResult:
     """결과 안내 창 내용."""
 
     ok: bool
     reassign: bool
     lines: tuple[str, str]  # (안내, 보조 문구)
-
-
-class HistoryNotSavedError(Exception):
-    """담당자는 저장했지만 배정 이력을 기록하지 못함."""
 
 
 @dataclass(frozen=True)
@@ -219,47 +202,24 @@ def can_assign(user: CurrentUser) -> bool:
     return user.role == ROLE_ADMIN
 
 
-def save_assignment(user: CurrentUser, request: AssignRequest) -> None:
-    """배정을 저장한다. 이력 저장만 실패하면 세션에 남기고 HistoryNotSavedError."""
-    from src.services import review as review_service
-
-    try:
-        review_service.assign_reviewer(user.uid, request.case_id, request.reviewer_uid, request.previous_uid or None)
-    except review_service.HistoryNotSavedError as error:
-        if not save_history(error.history):
-            st.session_state.setdefault(_PENDING_HISTORY_KEY, []).append(error.history)
-            raise HistoryNotSavedError(request.case_id) from error
+def _keep_pending(history: dict) -> None:
+    """저장하지 못한 배정 이력을 세션에 남긴다."""
+    st.session_state.setdefault(_PENDING_HISTORY_KEY, []).append(history)
 
 
-def save_history(history: Mapping[str, object], attempts: int = HISTORY_SAVE_ATTEMPTS) -> bool:
-    """배정 이력 1건 저장. 저장소 오류는 다시 시도하고, 이미 있으면 성공으로 본다."""
-    from src.repositories.review import save_case_history
+def retry_pending_history(user: CurrentUser) -> int:
+    """남겨 둔 배정 이력을 다시 저장하고(services.review.save_pending_history), 남은 건수를 돌려준다."""
+    from src.exception import ValidationError
+    from src.services.review import save_pending_history
 
-    for attempt in range(1, attempts + 1):
+    left = []
+    for history in st.session_state.get(_PENDING_HISTORY_KEY) or []:
         try:
-            save_case_history(dict(history))
-            return True
-        except ConflictError:
-            return True
-        except NotImplementedError:
-            _logger.info("변경 이력 저장(save_case_history)이 아직 구현되지 않았습니다.")
-            return False
-        except StorageError:
-            _logger.warning("배정 이력 저장 실패(%d/%d)", attempt, attempts, exc_info=True)
-        except (AppError, PermissionError):
-            _logger.exception("배정 이력 저장 실패(다시 시도하지 않음)")
-            return False
+            save_pending_history(user.uid, history)
+        except ValidationError:
+            _logger.warning("올바르지 않은 배정 이력이라 버림: %s", history, exc_info=True)
         except Exception:
-            _logger.warning("배정 이력 저장 실패(%d/%d)", attempt, attempts, exc_info=True)
-        if attempt < attempts:
-            time.sleep(HISTORY_RETRY_SECONDS * attempt)
-    return False
-
-
-def retry_pending_history() -> int:
-    """남겨 둔 배정 이력을 다시 저장하고, 남은 건수를 돌려준다."""
-    pending = st.session_state.get(_PENDING_HISTORY_KEY) or []
-    left = [history for history in pending if not save_history(history, attempts=1)]
+            left.append(history)
     if left:
         st.session_state[_PENDING_HISTORY_KEY] = left
     else:
@@ -969,7 +929,7 @@ def _close_result() -> None:
 
 
 def _on_assign_submit() -> None:
-    """배정하기: 최신 상태를 확인하고 저장한 뒤 결과 안내 창을 띄운다."""
+    """배정하기: 서비스로 저장한 뒤 결과 안내 창을 띄운다."""
     state = st.session_state
     target = state.get(_DIALOG_KEY)
     user = state.get(_USER_KEY)
@@ -982,51 +942,53 @@ def _on_assign_submit() -> None:
         _show_result(False, reassign, FAIL_NOT_ADMIN)
         return
 
-    _list.refresh_exams()  # 그사이 바뀌었을 수 있으니 최신 목록으로 확인
     exams, _ = _list._get_exams(user)
     exam = next((e for e in exams if e.case_id == target.case_id), None)
-    expected = STATUS_ASSIGNED if reassign else STATUS_UNASSIGNED
-    if exam is None or exam.status != expected:
+    if exam is None:
         _clear_dialog()
         state.pop(_SELECTED_KEY, None)
         _show_result(False, reassign, FAIL_CASE_CHANGED)
         return
-    previous_uid = exam.assignee_uid or ""
+    previous_uid = exam.assignee_uid or None
     if reassign and reviewer_uid == previous_uid:
         _show_result(False, reassign, FAIL_SAME_REVIEWER)
         return
 
-    request = AssignRequest(
-        case_id=target.case_id, reviewer_uid=reviewer_uid, previous_uid=previous_uid, reassign=reassign,
-    )
-    retry_pending_history()  # 남겨 둔 이력 먼저 다시 저장
+    from src.services import review as review_service
+
+    retry_pending_history(user)  # 남겨 둔 이력 먼저 다시 저장
+    lines = DONE_LINES[reassign]
     try:
-        save_assignment(user, request)
-    except HistoryNotSavedError:
-        # 담당자는 바뀌었으므로 완료로 안내
-        _clear_dialog()
-        state.pop(_SELECTED_KEY, None)
-        _list.refresh_exams()
-        refresh_reviewers()
-        _show_result(True, reassign, DONE_HISTORY_PENDING)
-        return
+        # 권한·상태·기존 담당자 확인과 저장은 서비스가 한다
+        review_service.assign_reviewer(user.uid, target.case_id, reviewer_uid, previous_uid)
+    except review_service.HistoryNotSavedError as error:
+        _keep_pending(error.history)  # 담당자는 바뀌었으므로 완료로 안내
+        lines = DONE_HISTORY_PENDING
     except NotImplementedError:
-        _logger.info("배정 저장 기능(access_policy.require_case_assignment 등)이 아직 구현되지 않았습니다.")
-        lines = FAIL_NOT_READY
-    except (AppError, PermissionError) as error:
-        lines = (str(error) or FAIL_SAVE[0], FAIL_SAVE[1])
+        _logger.info("배정 기능(access_policy 등)이 아직 구현되지 않았습니다.")
+        _fail_assign(reassign, FAIL_NOT_READY)
+        return
+    except ConflictError as error:  # 그사이 상태·담당자가 바뀜
+        _fail_assign(reassign, (str(error), FAIL_CASE_CHANGED[1]))
+        return
+    except AppError as error:
+        _fail_assign(reassign, (str(error) or FAIL_SAVE[0], FAIL_SAVE[1]))
+        return
     except Exception:
         _logger.exception("배정 저장 실패")
-        lines = FAIL_SAVE
-    else:
-        _clear_dialog()
-        state.pop(_SELECTED_KEY, None)
-        _list.refresh_exams()
-        refresh_reviewers()
-        _show_result(True, reassign, DONE_LINES[reassign])
+        _fail_assign(reassign, FAIL_SAVE)
         return
     _clear_dialog()
-    _list.refresh_exams()  # 실제로는 저장됐을 수 있어 새로 불러옴
+    state.pop(_SELECTED_KEY, None)
+    _list.refresh_exams()
+    refresh_reviewers()
+    _show_result(True, reassign, lines)
+
+
+def _fail_assign(reassign: bool, lines: tuple[str, str]) -> None:
+    """배정 창을 닫고 실패 안내를 띄운다. 실제로는 저장됐을 수 있어 목록을 새로 불러온다."""
+    _clear_dialog()
+    _list.refresh_exams()
     _show_result(False, reassign, lines)
 
 
@@ -1432,16 +1394,3 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
             _render_logout_confirm()
 
     return state.pop(_EVENT_KEY, None)
-
-
-if __name__ == "__main__":
-    # 단독 실행: 미리보기 사용자(업무 담당자)로 화면 확인
-    st.set_page_config(page_title="PACS 검토 배정", layout="wide")
-    from src.ui.components import sidebar
-
-    if sidebar.render(sidebar.SCREEN_REVIEW_ASSIGN) is not None:
-        st.toast("다른 화면 이동은 app.py 연결 후 동작합니다.")
-    event = render(CurrentUser(uid="preview-admin", role=ROLE_ADMIN, name="김의사"))
-    if event is not None and event.kind == EVENT_LOGOUT:
-        reset_state()
-        st.rerun()
