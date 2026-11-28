@@ -1,4 +1,11 @@
-"""Firestore 검토 기록과 업무 변경 이력 관리."""
+"""Firestore 검토 담당자 배정, 검토 기록(메모·리포트), 업무 변경 이력 관리.
+
+컬렉션
+- case_assignees/{case_id}  : 케이스의 현재 담당자 1명
+- review_records/{review_id}: 메모·리포트 (수정도 새 문서로 추가)
+- case_history/{history_id} : 담당자·상태 변경 이력
+권한과 상태 규칙은 services/review.py에서 검사하고, 여기서는 저장과 조회만 한다.
+"""
 
 from datetime import datetime
 from typing import cast
@@ -12,21 +19,22 @@ from src.firebase_client import get_db
 from src.models import CaseAssignment, CaseHistory, ReviewRecord
 
 
+_ASSIGNMENTS_COLLECTION = "case_assignees"
 _RECORDS_COLLECTION = "review_records"
 _HISTORY_COLLECTION = "case_history"
-_ASSIGNMENTS_COLLECTION = "case_assignees"
 _CASES_COLLECTION = "cases"
 
 # Firestore 연결·저장 실패 (ValueError: 인증 설정 없음, 트랜잭션 재시도 초과)
 _STORAGE_ERRORS = (GoogleAPICallError, RetryError, ValueError)
 
 
+# Firestore 문서 ID로 쓸 수 없는 값을 막는다
 def _validate_id(value: str) -> None:
     if not isinstance(value, str) or not value.strip() or "/" in value or value in (".", ".."):
-        raise ValidationError("올바른 검토 기록 식별자가 필요합니다.")
+        raise ValidationError("올바른 식별자가 필요합니다.")
 
 
-# 문서 ID로 쓸 필드를 데이터에서 빼서 (ID, 나머지 데이터)로 나눈다
+# 문서 ID로 쓸 필드를 데이터에서 빼서 (ID, 나머지 데이터)로 나눈다. 원본은 바꾸지 않는다
 def _split_id(data: dict, id_field: str) -> tuple[str, dict]:
     copied = dict(data)
     document_id = copied.pop(id_field, None)
@@ -34,6 +42,7 @@ def _split_id(data: dict, id_field: str) -> tuple[str, dict]:
     return document_id, copied
 
 
+# 읽은 문서에 문서 ID를 id_field로 다시 채운다
 def _read_document(document: DocumentSnapshot, id_field: str) -> dict:
     return {**(document.to_dict() or {}), id_field: document.id}
 
@@ -44,6 +53,7 @@ def _sorted_by_time(items: list[dict], id_field: str) -> list[dict]:
     return sorted(valid, key=lambda item: (item["created_at"], item[id_field]))
 
 
+# case_id가 같은 문서를 모두 읽는다 (정렬은 Python에서 하므로 복합 색인 불필요)
 def _query_by_case(collection: str, case_id: str, id_field: str, message: str) -> list[dict]:
     _validate_id(case_id)
     try:
@@ -53,10 +63,43 @@ def _query_by_case(collection: str, case_id: str, id_field: str, message: str) -
         raise StorageError(message) from error
 
 
-def save_review_record(record: ReviewRecord) -> None:
-    """메모 또는 리포트를 신규 저장한다.
+# ── 담당자 배정 ──────────────────────────────────────────────────────────────
 
-    같은 review_id가 이미 존재하면 ConflictError를 발생시킨다.
+def get_case_assignment(case_id: str) -> CaseAssignment | None:
+    """현재 담당자 정보를 조회한다. 미배정이면 None.
+
+    사용처: services/review.py(배정·검토 권한, 재배정 확인), services/processing.py(처리·조회 권한),
+            ui/case_list.py(목록의 배정 완료·미배정 표시와 담당자 이름)
+    """
+    _validate_id(case_id)
+    try:
+        document = get_db().collection(_ASSIGNMENTS_COLLECTION).document(case_id).get()
+    except _STORAGE_ERRORS as error:
+        raise StorageError("담당자 정보를 조회하지 못했습니다.") from error
+    if not document.exists:
+        return None
+    return cast(CaseAssignment, _read_document(document, "case_id"))
+
+
+def save_case_assignment(assignment: CaseAssignment) -> None:
+    """현재 담당자 정보를 저장한다. 같은 케이스의 기존 배정은 교체한다.
+
+    배정 권한과 재배정 가능 여부는 서비스에서 검사한다.
+    사용처: services/review.assign_reviewer (← ui/review_assign.py 배정하기 버튼)
+    """
+    case_id, data = _split_id(assignment, "case_id")
+    try:
+        get_db().collection(_ASSIGNMENTS_COLLECTION).document(case_id).set(data)
+    except _STORAGE_ERRORS as error:
+        raise StorageError("담당자 정보를 저장하지 못했습니다.") from error
+
+
+# ── 검토 기록(메모·리포트) ───────────────────────────────────────────────────
+
+def save_review_record(record: ReviewRecord) -> None:
+    """메모 또는 리포트를 새 문서로 저장한다. 같은 review_id가 있으면 ConflictError.
+
+    사용처: services/review.save_memo, save_report (← ui/case_detail.py 메모·리포트 저장)
     """
     review_id, data = _split_id(record, "review_id")
     try:
@@ -67,21 +110,23 @@ def save_review_record(record: ReviewRecord) -> None:
         raise StorageError("검토 기록을 저장하지 못했습니다.") from error
 
 
-def list_review_records(
-    case_id: str,
-) -> list[ReviewRecord]:
-    """케이스의 검토 기록을 작성 시간 오름차순으로 반환한다.
+def list_review_records(case_id: str) -> list[ReviewRecord]:
+    """케이스의 메모·리포트를 작성 시간 오름차순으로 반환한다. 없으면 빈 리스트.
 
-    결과가 없으면 빈 리스트를 반환한다.
+    사용처: services/review.list_review_records(→ ui/case_detail.py 최신·이전 메모와 리포트),
+            services/review의 검토 완료 조건(리포트 1건 이상) 확인
     """
     records = _query_by_case(_RECORDS_COLLECTION, case_id, "review_id", "검토 기록을 조회하지 못했습니다.")
     return cast(list[ReviewRecord], _sorted_by_time(records, "review_id"))
 
 
-def save_case_history(history: CaseHistory) -> None:
-    """담당자 또는 상태 변경 이력을 신규 저장한다.
+# ── 변경 이력 ────────────────────────────────────────────────────────────────
 
-    같은 history_id가 이미 존재하면 ConflictError를 발생시킨다.
+def save_case_history(history: CaseHistory) -> None:
+    """담당자 또는 상태 변경 이력을 새 문서로 저장한다. 같은 history_id가 있으면 ConflictError.
+
+    사용처: services/review.assign_reviewer(배정 이력),
+            ui/review_assign.py save_history(저장하지 못한 배정 이력 다시 저장)
     """
     history_id, data = _split_id(history, "history_id")
     try:
@@ -93,51 +138,22 @@ def save_case_history(history: CaseHistory) -> None:
 
 
 def list_case_history(case_id: str) -> list[CaseHistory]:
-    """케이스의 변경 이력을 시간 오름차순으로 반환한다.
+    """케이스의 담당자·상태 변경 이력을 시간 오름차순으로 반환한다. 없으면 빈 리스트.
 
-    결과가 없으면 빈 리스트를 반환한다.
+    사용처: services/review.list_case_history, ui/review_assign.py(배정 이력 창)
     """
     items = _query_by_case(_HISTORY_COLLECTION, case_id, "history_id", "변경 이력을 조회하지 못했습니다.")
     return cast(list[CaseHistory], _sorted_by_time(items, "history_id"))
 
 
-def save_assignment_with_history(assignment: CaseAssignment, history: CaseHistory) -> None:
-    """현재 담당자 교체와 담당자 변경 이력 추가를 한 트랜잭션으로 저장한다.
-
-    실제 담당자가 history.before_value와 다르거나 같은 history_id가 있으면 ConflictError.
-    """
-    case_id, assignment_data = _split_id(assignment, "case_id")
-    history_id, history_data = _split_id(history, "history_id")
-    if (
-        history["case_id"] != case_id
-        or history["kind"] != "ASSIGNMENT_CHANGED"
-        or history["after_value"] != assignment["user_id"]
-    ):
-        raise ValidationError("담당자 정보와 변경 이력이 서로 맞지 않습니다.")
-
-    def _run(transaction) -> None:
-        assignment_ref = db.collection(_ASSIGNMENTS_COLLECTION).document(case_id)
-        snapshot = assignment_ref.get(transaction=transaction)
-        current_uid = (snapshot.to_dict() or {}).get("user_id") if snapshot.exists else None
-        if current_uid != history["before_value"]:
-            raise ConflictError("그사이 담당자가 바뀌었습니다. 화면을 새로고침한 뒤 다시 배정해 주세요.")
-        transaction.set(assignment_ref, assignment_data)
-        transaction.create(db.collection(_HISTORY_COLLECTION).document(history_id), history_data)
-
-    try:
-        db = get_db()
-        firestore.transactional(_run)(db.transaction())
-    except Conflict as error:
-        raise ConflictError("이미 저장된 변경 이력입니다.") from error
-    except _STORAGE_ERRORS as error:
-        raise StorageError("담당자와 변경 이력을 저장하지 못했습니다.") from error
-
+# ── 상태 변경 ────────────────────────────────────────────────────────────────
 
 def change_status_with_history(history: CaseHistory) -> None:
-    """케이스 상태 변경과 상태 변경 이력 추가를 한 트랜잭션으로 저장한다.
+    """케이스 상태 변경과 STATUS_CHANGED 이력 추가를 한 트랜잭션으로 저장한다.
 
     before_value는 현재 상태, after_value는 바꿀 상태.
-    케이스 없음: NotFoundError / 현재 상태가 다르거나 같은 history_id가 있음: ConflictError
+    케이스 없음: NotFoundError / 그사이 상태가 바뀜 또는 같은 history_id 있음: ConflictError
+    사용처: services/review.start_review, complete_review (← ui/case_detail.py 검토 시작·완료 버튼)
     """
     history_id, history_data = _split_id(history, "history_id")
     case_id = history["case_id"]
@@ -145,6 +161,7 @@ def change_status_with_history(history: CaseHistory) -> None:
     if history["kind"] != "STATUS_CHANGED" or not history["before_value"] or not history["after_value"]:
         raise ValidationError("상태 변경 이력에는 바꾸기 전과 후의 상태가 필요합니다.")
 
+    # 트랜잭션 안에서는 읽기를 먼저 하고 쓰기를 한다. 충돌하면 Firestore가 자동으로 다시 실행한다
     def _run(transaction) -> None:
         case_ref = db.collection(_CASES_COLLECTION).document(case_id)
         snapshot = case_ref.get(transaction=transaction)
