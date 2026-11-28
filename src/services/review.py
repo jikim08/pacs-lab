@@ -171,6 +171,18 @@ def _save_history(history: CaseHistory, attempts: int) -> bool:
 
 # ── 담당자 배정 ──────────────────────────────────────────────────────────────
 
+def can_assign(uid: str) -> bool:
+    """검토 담당자를 배정할 권한(업무 담당자)이 있으면 True.
+
+    사용처: ui/components/sidebar.py(검토 배정 메뉴 표시), ui/review_assign.py(화면 입구)
+    """
+    try:
+        access_policy.require_case_assignment(uid)
+    except PermissionError:
+        return False
+    return True
+
+
 def assign_reviewer(
     uid: str, case_id: str, reviewer_uid: str, previous_uid: str | None = None,
 ) -> CaseAssignment:

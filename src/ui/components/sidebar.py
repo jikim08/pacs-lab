@@ -1,9 +1,12 @@
 """PACS 공통 왼쪽 사이드바(WORKSPACE 메뉴).
 
 검사 목록·검사 등록·검토 배정·영상 뷰어 화면이 같이 쓰는 왼쪽 메뉴입니다. 화면마다 따로 그리지 않고,
-app.py(로컬에서는 test_app.py)가 화면을 그리기 전에 한 번 ``render(active)``를 호출합니다.
+app.py(로컬에서는 test_app.py)가 화면을 그리기 전에 한 번 ``render(active, screens)``를 호출합니다.
 
-    target = sidebar.render(active=current_screen)
+    screens = sidebar.allowed_screens(user.uid)   # 권한에 맞는 메뉴만
+    if current_screen not in screens:             # 권한 없는 화면은 열지 않습니다.
+        current_screen = screens[0]
+    target = sidebar.render(active=current_screen, screens=screens)
     if target is not None:          # 다른 메뉴를 눌렀을 때만 화면 이름이 옵니다.
         ...떠나는 화면 정리(reset_state 등) 후 current_screen = target, st.rerun()
 
@@ -17,6 +20,8 @@ app.py(로컬에서는 test_app.py)가 화면을 그리기 전에 한 번 ``rend
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable, Iterable
+from functools import lru_cache
 
 import streamlit as st
 
@@ -35,6 +40,22 @@ MENUS = (
     (SCREEN_REVIEW_ASSIGN, "검토 배정"),
     (SCREEN_IMAGE_VIEWER, "영상 뷰어"),
 )
+
+
+def _screen_rules() -> dict[str, Callable[[str], bool]]:
+    """화면별 열람 조건 {화면 이름: 권한 함수(uid) -> bool}. 없는 화면은 모든 사용자가 엽니다."""
+    from src.services.review import can_assign
+
+    return {
+        SCREEN_REVIEW_ASSIGN: can_assign,  # 업무 담당자만
+    }
+
+
+def allowed_screens(uid: str) -> list[str]:
+    """사용자가 열 수 있는 화면 이름을 메뉴 순서대로 돌려줍니다."""
+    rules = _screen_rules()
+    return [screen for screen, _label in MENUS if screen not in rules or rules[screen](uid)]
+
 
 BRAND_NAME = "PACS"
 BRAND_SUB = "의료영상 관리 시스템"
@@ -228,10 +249,10 @@ _STYLE = """
 """
 
 
-def _menu_rules() -> str:
-    """메뉴마다 세로 위치(174부터 52 간격)와 켜짐·꺼짐 아이콘 규칙을 만듭니다."""
+def _menu_rules(screens: tuple[str, ...]) -> str:
+    """보이는 메뉴마다 세로 위치(174부터 52 간격)와 켜짐·꺼짐 아이콘 규칙을 만듭니다."""
     rules = []
-    for index, (screen, _label) in enumerate(MENUS):
+    for index, screen in enumerate(screens):
         top = f"top:calc({174 + 52 * index} * var(--u));"
         rules.append(f".st-key-pacs_nav_menu_{screen}, .st-key-pacs_nav_active_{screen} {{ {top} }}")
         rules.append(f".st-key-pacs_nav_menu_{screen} button {{ background-image:{_menu_icon(screen, False)} !important; }}")
@@ -239,11 +260,12 @@ def _menu_rules() -> str:
     return "\n".join(rules)
 
 
-_CSS = (
-    _STYLE.replace("@WIDTH@", str(WIDTH))
-    .replace("@ICON_SHIELD@", _css_icon(_ICON_SHIELD))
-    .replace("@MENU_RULES@", _menu_rules())
-)
+_BASE_CSS = _STYLE.replace("@WIDTH@", str(WIDTH)).replace("@ICON_SHIELD@", _css_icon(_ICON_SHIELD))
+
+
+@lru_cache(maxsize=None)
+def _css(screens: tuple[str, ...]) -> str:
+    return _BASE_CSS.replace("@MENU_RULES@", _menu_rules(screens))
 
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
@@ -258,19 +280,22 @@ def _on_click(screen: str) -> None:
     st.session_state[_CLICKED_KEY] = screen
 
 
-def render(active: str | None) -> str | None:
+def render(active: str | None, screens: Iterable[str] | None = None) -> str | None:
     """왼쪽 사이드바를 그리고, 사용자가 다른 메뉴를 눌렀으면 그 화면 이름(SCREEN_*)을 돌려줍니다.
 
     active: 지금 보여 주는 화면 이름. 그 메뉴를 밝게 표시하고, 눌러도 아무 일도 하지 않습니다.
+    screens: 보여줄 화면 이름(보통 allowed_screens(uid)). 없으면 모든 메뉴를 그립니다.
     돌려준 값으로 화면을 바꾸는 일(떠나는 화면 정리 포함)은 호출한 쪽(app.py)이 합니다.
     """
-    st.html(_CSS)
+    allowed = {screen for screen, _label in MENUS} if screens is None else set(screens)
+    visible = [(screen, label) for screen, label in MENUS if screen in allowed]
+    st.html(_css(tuple(screen for screen, _label in visible)))
     with st.container(key="pacs_nav"):
         with st.container(key="pacs_nav_brand"):
             _text("pacs_nav_brand_name", BRAND_NAME)
             _text("pacs_nav_brand_sub", BRAND_SUB)
         _text("pacs_nav_workspace", WORKSPACE_LABEL)
-        for screen, label in MENUS:
+        for screen, label in visible:
             if screen == active:
                 with st.container(key=f"pacs_nav_active_{screen}"):
                     st.button(label, key=f"pacs_nav_btn_{screen}", width="stretch")
@@ -283,4 +308,4 @@ def render(active: str | None) -> str | None:
         _text("pacs_nav_version", VERSION_LABEL)  # 띄어쓰기는 CSS(white-space:pre)로 그대로 보입니다.
 
     clicked = st.session_state.pop(_CLICKED_KEY, None)
-    return clicked if clicked is not None and clicked != active else None
+    return clicked if clicked in allowed and clicked != active else None
