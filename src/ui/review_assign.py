@@ -1,7 +1,7 @@
 """PACS 검토 배정 화면 (Figma 1440×960, case_list.py와 같은 CSS 좌표 방식).
 
 구성: 상태 카드, 환자 검색·등록일 달력, 미배정/배정 완료 탭 검사 표, 배정 창, 검토자 업무 현황
-권한: 체크박스와 배정 버튼은 업무 담당자(ADMIN)에게만 보인다.
+권한: 업무 담당자만 연다 (사이드바 메뉴 + 화면 입구에서 services.review.can_assign 확인).
 저장: services.review.assign_reviewer. 이력 저장만 실패하면 세션에 남겼다가
       다음 배정 때 services.review.save_pending_history로 다시 저장한다.
 
@@ -25,7 +25,6 @@ from src.ui.case_list import (
     CALENDAR_PRESETS,
     EVENT_LOGOUT,
     KST,
-    ROLE_ADMIN,
     STATUS_ASSIGNED,
     STATUS_DONE,
     STATUS_REVIEWING,
@@ -54,7 +53,7 @@ REVIEWER_CACHE_SECONDS = 30
 
 # ── 안내 문구 ────────────────────────────────────────────────────────────────
 
-MSG_NEED_ADMIN = "업무 담당자만 검사를 배정할 수 있습니다."
+MSG_NEED_ADMIN = "업무 담당자만 검토 배정 화면을 이용할 수 있습니다."
 MSG_NO_UNASSIGNED = "조건에 맞는 미배정 검사가 없습니다."
 MSG_NO_ASSIGNED = "조건에 맞는 배정 완료 검사가 없습니다."
 MSG_NO_REVIEWERS = "표시할 검토 담당자가 없습니다."
@@ -76,8 +75,6 @@ DONE_HISTORY_PENDING = ("담당 검토자는 지정했지만 배정 이력을 �
 FAIL_TITLES = {False: "배정이 실패하였습니다.", True: "재배정이 실패하였습니다."}
 FAIL_SAME_REVIEWER = ("이미 배정된 담당 검토자입니다.", "검토자를 다시 확인해주세요.")
 FAIL_CASE_CHANGED = ("검사 상태가 바뀌었습니다.", "목록을 새로 불러왔습니다. 다시 확인해주세요.")
-FAIL_NOT_ADMIN = (MSG_NEED_ADMIN, "로그인한 사용자의 역할을 확인해주세요.")
-FAIL_NOT_READY = ("배정 저장 기능이 아직 준비되지 않았습니다.", "백엔드 연결 후 다시 시도해주세요.")
 FAIL_SAVE = ("배정을 저장하지 못했습니다.", "잠시 후 다시 시도해주세요.")
 
 # 로그아웃 확인창 문구 (검사 목록과 같음)
@@ -100,7 +97,6 @@ _RESULT_KEY = "_pacs_asg_result"  # 결과 안내 창
 _PENDING_HISTORY_KEY = "_pacs_assign_pending_history"
 _CONFIRM_KEY = "_pacs_asg_confirm"  # 로그아웃 확인창
 _EVENT_KEY = "_pacs_asg_event"
-_NOTICE_KEY = "_pacs_asg_notice"
 _CAL_OPEN_KEY = "_pacs_asg_cal_open"
 _CAL_DRAFT_KEY = "_pacs_asg_cal_draft"
 _CAL_MONTH_KEY = "_pacs_asg_cal_month"
@@ -198,10 +194,6 @@ def split_by_tab(exams: Iterable[ExamRecord]) -> dict[str, list[ExamRecord]]:
     return tabs
 
 
-def can_assign(user: CurrentUser) -> bool:
-    return user.role == ROLE_ADMIN
-
-
 def _keep_pending(history: dict) -> None:
     """저장하지 못한 배정 이력을 세션에 남긴다."""
     st.session_state.setdefault(_PENDING_HISTORY_KEY, []).append(history)
@@ -235,9 +227,6 @@ def _get_reviewers(user: CurrentUser) -> tuple[list[Reviewer], bool]:
         return cached[2], False
     try:
         reviewers = load_reviewers(user)
-    except NotImplementedError:
-        _logger.info("검토 담당자 조회(list_reviewers)가 아직 구현되지 않았습니다.")
-        return [], True
     except Exception:
         _logger.exception("검토 담당자 목록 불러오기 실패")
         return [], True
@@ -601,8 +590,8 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   flex:0 0 auto !important; min-height:0 !important; display:block !important;
   height:calc(437 * var(--u)) !important; max-height:none !important; overflow-y:auto !important; overflow-x:hidden; scrollbar-width:thin; scrollbar-color:#cfcfcf transparent;
 }
-/* 줄: 고를 수 있는 줄(row_N), 선택된 줄(selrow_N), 업무 담당자가 아니면 보기만 하는 줄(viewrow_N) */
-:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"], [class*="st-key-pacs_asg_viewrow_"]) {
+/* 줄: 고를 수 있는 줄(row_N), 선택된 줄(selrow_N) */
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"]) {
   position:relative; flex:0 0 auto; height:calc(48 * var(--u)); background:#fff; border-bottom:1px solid #ececec;
 }
 [class*="st-key-pacs_asg_row_"]:hover { background:#fafafa; }
@@ -899,10 +888,6 @@ def _clear_dialog() -> None:
 
 def _on_assign() -> None:
     """배정 버튼: 체크한 검사의 배정 창을 연다."""
-    user = st.session_state.get(_USER_KEY)
-    if not isinstance(user, CurrentUser) or not can_assign(user):
-        st.session_state[_NOTICE_KEY] = MSG_NEED_ADMIN
-        return
     case_id = _selected()
     if not case_id:
         return
@@ -937,11 +922,6 @@ def _on_assign_submit() -> None:
     if not isinstance(target, AssignTarget) or not isinstance(user, CurrentUser) or not reviewer_uid:
         return
     reassign = target.reassign
-    if not can_assign(user):
-        _clear_dialog()
-        _show_result(False, reassign, FAIL_NOT_ADMIN)
-        return
-
     exams, _ = _list._get_exams(user)
     exam = next((e for e in exams if e.case_id == target.case_id), None)
     if exam is None:
@@ -964,10 +944,6 @@ def _on_assign_submit() -> None:
     except review_service.HistoryNotSavedError as error:
         _keep_pending(error.history)  # 담당자는 바뀌었으므로 완료로 안내
         lines = DONE_HISTORY_PENDING
-    except NotImplementedError:
-        _logger.info("배정 기능(access_policy 등)이 아직 구현되지 않았습니다.")
-        _fail_assign(reassign, FAIL_NOT_READY)
-        return
     except ConflictError as error:  # 그사이 상태·담당자가 바뀜
         _fail_assign(reassign, (str(error), FAIL_CASE_CHANGED[1]))
         return
@@ -1204,24 +1180,21 @@ def _render_filters() -> None:
             st.button("검색", key="pacs_asg_search_button", width="stretch", on_click=_on_search)
 
 
-def _render_row(index: int, exam: ExamRecord, selectable: bool, checked: bool) -> None:
-    """검사 한 줄 (업무 담당자만 체크 가능)."""
-    kind = ("selrow" if checked else "row") if selectable else "viewrow"
-    with st.container(key=f"pacs_asg_{kind}_{index}"):
+def _render_row(index: int, exam: ExamRecord, checked: bool) -> None:
+    """검사 한 줄. 누르면 체크된다."""
+    with st.container(key=f"pacs_asg_{'selrow' if checked else 'row'}_{index}"):
         _text(f"pacs_asg_cname_{index}", exam.patient_name)
         _text(f"pacs_asg_cmeta_{index}", _list._patient_meta(exam))
         _text(f"pacs_asg_cpid_{index}", exam.patient_id, align="center")
         _text(f"pacs_asg_cexam_{index}", exam.exam_name, align="center")
         _text(f"pacs_asg_ctime_{index}", exam.registered_at.astimezone(KST).strftime("%m.%d %H:%M"), align="center")
-        if selectable:
-            st.button(
-                f"{exam.patient_name} 검사 {'선택 해제' if checked else '선택'}",
-                key=f"pacs_asg_pick_{index}_{exam.case_id}", width="stretch", on_click=_toggle, args=(exam.case_id,),
-            )
+        st.button(
+            f"{exam.patient_name} 검사 {'선택 해제' if checked else '선택'}",
+            key=f"pacs_asg_pick_{index}_{exam.case_id}", width="stretch", on_click=_toggle, args=(exam.case_id,),
+        )
 
 
-def _render_table(user: CurrentUser, tabs: dict[str, list[ExamRecord]], tab: str, selected: str | None, load_failed: bool) -> None:
-    selectable = can_assign(user)
+def _render_table(tabs: dict[str, list[ExamRecord]], tab: str, selected: str | None, load_failed: bool) -> None:
     rows = tabs[tab]
     with st.container(key="pacs_asg_table"):
         with st.container(key="pacs_asg_tabbar"):
@@ -1231,12 +1204,11 @@ def _render_table(user: CurrentUser, tabs: dict[str, list[ExamRecord]], tab: str
                         f"{TAB_STATUS[name]}  {len(tabs[name])}", key=f"pacs_asg_tabbtn_{name}",
                         on_click=_switch_tab, args=(name,),
                     )
-            if selectable:  # 업무 담당자만, 체크가 없으면 꺼짐
-                with st.container(key="pacs_asg_assign"):
-                    st.button(
-                        "배정", key="pacs_asg_assign_button", width="stretch",
-                        disabled=not selected, on_click=_on_assign,
-                    )
+            with st.container(key="pacs_asg_assign"):  # 체크가 없으면 꺼짐
+                st.button(
+                    "배정", key="pacs_asg_assign_button", width="stretch",
+                    disabled=not selected, on_click=_on_assign,
+                )
         with st.container(key="pacs_asg_thead"):
             for name, label in (("name", "환자명"), ("pid", "환자 ID"), ("exam", "검사명"), ("time", "등록 시간 ↓")):
                 _text(f"pacs_asg_th_{name}", label, align="center" if name != "name" else "left")
@@ -1246,7 +1218,7 @@ def _render_table(user: CurrentUser, tabs: dict[str, list[ExamRecord]], tab: str
                 _text("pacs_asg_empty", message, align="center")
                 return
             for index, exam in enumerate(rows):
-                _render_row(index, exam, selectable, exam.case_id == selected)
+                _render_row(index, exam, exam.case_id == selected)
 
 
 def _render_workload(loads: list[ReviewerLoad], failed: bool) -> None:
@@ -1348,13 +1320,17 @@ def _render_logout_confirm() -> None:
 
 def render(user: CurrentUser) -> ReviewAssignEvent | None:
     """검토 배정 화면을 그린다. 로그아웃하면 ReviewAssignEvent를 돌려준다."""
+    from src.services.review import can_assign
+
+    # 메뉴를 숨겨도 직접 들어온 경우를 막는다 (저장할 때는 서비스가 다시 확인)
+    if not can_assign(user.uid):
+        reset_state()
+        st.error(MSG_NEED_ADMIN)
+        return None
+
     st.html(_STYLE)
     state = st.session_state
     state[_USER_KEY] = user
-
-    notice = state.pop(_NOTICE_KEY, None)
-    if notice:
-        st.toast(notice)
 
     exams, load_failed = _list._get_exams(user)
     reviewers, reviewers_failed = _get_reviewers(user)
@@ -1364,16 +1340,16 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
 
     # 탭에서 사라진 검사는 체크 해제
     selected = _selected()
-    if selected and (not can_assign(user) or selected not in {e.case_id for e in tabs[tab]}):
+    if selected and selected not in {e.case_id for e in tabs[tab]}:
         state.pop(_SELECTED_KEY, None)
         selected = None
     loads = reviewer_workload(reviewers, exams)
-    # 배정 창: 업무 담당자만, 검사가 목록에 있을 때만
+    # 배정 창: 검사가 목록에 있을 때만
     target = state.get(_DIALOG_KEY)
     target_exam = None
     if isinstance(target, AssignTarget):
         target_exam = next((e for e in exams if e.case_id == target.case_id), None)
-        if target_exam is None or not can_assign(user):
+        if target_exam is None:
             _clear_dialog()
             target = None
 
@@ -1383,7 +1359,7 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
             _render_title()
             _render_stats(exams)
             _render_filters()
-            _render_table(user, tabs, tab, selected, load_failed)
+            _render_table(tabs, tab, selected, load_failed)
             _render_workload(loads, reviewers_failed)
         if target is not None and target_exam is not None:
             _render_assign(target, target_exam, loads, reviewers_failed)
