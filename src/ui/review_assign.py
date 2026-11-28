@@ -1,56 +1,24 @@
-"""PACS 검토 배정 화면.
+"""PACS 검토 배정 화면 (Figma 1440×960, case_list.py와 같은 CSS 좌표 방식).
 
-화면 요소와 입력 처리는 Streamlit 위젯으로 구성하고, 모양은 Figma 디자인(1440×960 기준)을 CSS로 맞춥니다.
-검사 목록 화면(case_list.py)과 같은 방식(key가 붙은 st.container + CSS 좌표)으로 만들었고,
-검사 데이터·상태 값·아이콘은 case_list.py의 것을 그대로 씁니다(목록 캐시도 함께 씀).
+구성: 상태 카드, 환자 검색·등록일 달력, 미배정/배정 완료 탭 검사 표, 배정 창, 검토자 업무 현황
+권한: 체크박스와 배정 버튼은 업무 담당자(ADMIN)에게만 보인다.
+저장: services.review.assign_reviewer. 이력 저장만 실패하면 세션에 남겼다가 다음 배정 때 다시 저장한다.
 
-화면 구성:
-- 상태 카드 5개(전체 / 미배정 / 배정 완료 / 검토 중 / 검토 완료): 검사 목록 화면과 같은 기준입니다.
-- 환자 검색 + 등록일 기간 달력 + 검색 버튼: 검사 목록 화면과 같은 동작입니다(검색 버튼을 눌러야 적용).
-- 검사 표: "미배정" 탭과 "배정 완료" 탭. 줄을 누르면 왼쪽 체크박스가 켜집니다(한 번에 한 건만, 다른 줄을 누르면
-  기존 체크는 풀림). "배정" 버튼을 누르면 화면 가운데 배정 창이 뜹니다(배정 완료 탭에서는 재배정 창).
-- 배정 창: 선택한 검사, (재배정이면) 기존 검토자, 검토자 선택(현재 업무량 표시)을 보여주고
-  "배정하기"를 누르면 저장합니다. 결과는 완료 안내 또는 실패 안내 창으로 보여줍니다.
-  재배정 창의 검토자 보기에는 기존 검토자에 "현재 담당" 표시가 붙고, 그를 다시 고르면 저장하지 않고
-  "재배정이 실패하였습니다" 안내를 띄웁니다.
-- 검토자 업무 현황: 검토 담당자마다 "남은 검토(배정 완료 + 검토 중) / 지금까지 배정된 전체" 건수와,
-  그 비율만큼 채운 검은 막대.
-- 배정 이력(오른쪽 위 버튼): 화면 가운데 창에 케이스 배정·재배정 기록을 최신순으로 보여줍니다(스크롤).
-
-권한: 화면, 검토자 업무 현황, 배정 이력은 모든 역할이 볼 수 있고,
-체크박스와 배정 버튼은 업무 담당자(ADMIN)에게만 보입니다.
-
-저장: ``save_assignment(user, request)``가 담당자 문서(case_assignees)를 바꾼 뒤 배정 이력(case_history)을 따로 남깁니다.
-- 담당자 저장이 실패하면 아무것도 바뀌지 않았으므로 실패 안내를 띄웁니다.
-- 담당자는 저장됐는데 이력 저장이 실패하면 같은 이력(같은 history_id)으로 몇 번 더 시도합니다. 그래도 안 되면
-  배정은 완료로 안내하고, 그 이력을 세션에 남겨 두었다가 배정 이력 창을 열거나 다음 배정을 할 때 다시 저장합니다.
-팀의 배정 서비스 함수(담당자·이력을 한 번에 저장)가 생기면 이 함수 안을 그 함수 호출로 바꾸면 됩니다.
-
-app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``ReviewAssignEvent``로 로그아웃을 처리합니다.
-로그아웃은 화면 가운데 확인창을 거친 뒤에 EVENT_LOGOUT을 보냅니다.
-왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.sidebar.render``로 그립니다.
-- ``reset_state()``: 이 화면이 세션에 저장한 검색 조건·탭·선택만 지웁니다.
-- ``refresh_reviewers()``: 배정 후 호출하면 다음 화면 표시 때 검토 담당자 목록을 새로 불러옵니다.
-  (검사 목록은 case_list.refresh_exams()로 새로 불러옵니다.)
-
-백엔드 연결(아직 구현 전인 함수는 화면이 빈 상태로 안내합니다):
-- 검사 목록: case_list.load_exams (services.case.get_case_list + 배정 조회 get_case_assignment)
-- 검토 담당자: repositories.user.list_reviewers() — 진료과 구분 없이 전체 검토 담당자
-- 배정 이력: repositories.review.list_case_history(case_id) 중 kind가 ASSIGNMENT_CHANGED인 기록
+app.py는 render(current_user)를 호출하고, 반환된 ReviewAssignEvent로 로그아웃을 처리한다.
+왼쪽 사이드바는 app.py가 components.sidebar.render로 그린다.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 
 import streamlit as st
 
-from src.exception import AppError, ConflictError
+from src.exception import AppError, ConflictError, StorageError
 from src.ui import case_list as _list
 from src.ui.case_list import (
     CALENDAR_PRESETS,
@@ -72,27 +40,20 @@ _logger = logging.getLogger(__name__)
 
 # ── 업무 규칙 ────────────────────────────────────────────────────────────────
 
-# 검사 표의 탭: 미배정 검사(배정) / 배정 완료 검사(재배정)
+# 검사 표 탭: 미배정(배정) / 배정 완료(재배정)
 TAB_UNASSIGNED = "unassigned"
 TAB_ASSIGNED = "assigned"
 TAB_STATUS = {TAB_UNASSIGNED: STATUS_UNASSIGNED, TAB_ASSIGNED: STATUS_ASSIGNED}
 
-# 검토자 업무 현황의 "남은 검토": 배정됐지만 아직 검토 완료가 아닌 검사(배정 완료 + 검토 중).
-# 업무 현황은 "남은 검토 / 그 검토자에게 배정된 전체(검토 완료 포함)"로 보여줍니다.
+# 업무 현황의 남은 검토 = 배정 완료 + 검토 중
 PENDING_STATUSES = frozenset({STATUS_ASSIGNED, STATUS_REVIEWING})
 
-# 업무 변경 이력(models.py의 CaseHistory.kind) 중 담당자 배정·변경 기록
-HISTORY_ASSIGNMENT = "ASSIGNMENT_CHANGED"
-
-# 담당자 저장 뒤 배정 이력 저장이 일시적으로 실패하면 같은 이력으로 이 횟수까지 시도합니다(시도 사이 0.3초, 0.6초).
+# 배정 이력 저장 재시도 횟수와 간격(초)
 HISTORY_SAVE_ATTEMPTS = 3
 HISTORY_RETRY_SECONDS = 0.3
 
-# 같은 사용자 화면에서 이 시간(초) 안에는 검토 담당자 목록을 다시 불러오지 않습니다.
+# 검토 담당자 목록 캐시 시간(초)
 REVIEWER_CACHE_SECONDS = 30
-
-# ── 화면 이동 이벤트 (render가 돌려주는 ReviewAssignEvent.kind 값) ──────────────────
-# EVENT_LOGOUT은 검사 목록 화면과 같은 값을 씁니다. 왼쪽 메뉴 이동은 components.sidebar가 처리합니다.
 
 # ── 안내 문구 ────────────────────────────────────────────────────────────────
 
@@ -101,24 +62,20 @@ MSG_NO_UNASSIGNED = "조건에 맞는 미배정 검사가 없습니다."
 MSG_NO_ASSIGNED = "조건에 맞는 배정 완료 검사가 없습니다."
 MSG_NO_REVIEWERS = "표시할 검토 담당자가 없습니다."
 MSG_REVIEWERS_FAILED = "검토 담당자 목록을 불러오지 못했습니다."
-MSG_HISTORY_EMPTY = "배정 이력이 없습니다."
-MSG_HISTORY_FAILED = "배정 이력을 불러오지 못했습니다."
-UNASSIGNED_LABEL = "미배정"  # 배정 이력에서 최초 배정의 이전 담당자 자리
 
-# 배정 창(Figma "검사 배정", "검사 배정(재배정)")
+# 배정 창
 ASSIGN_TITLES = {False: "검토자 배정", True: "검토자 재배정"}
 ASSIGN_GUIDE = "선택한 검사를 담당할 검토자를 지정하세요."
-CURRENT_REVIEWER_TAG = "현재 담당"  # 재배정 창에서 기존 검토자 보기 옆 표시
+CURRENT_REVIEWER_TAG = "현재 담당"  # 재배정 창의 기존 검토자 표시
 
-# 결과 안내 창(Figma "배정 완료 안내", "배정 실패 안내"): 제목과 (안내, 보조 문구)
+# 결과 안내 창: 제목과 (안내, 보조 문구)
 DONE_TITLES = {False: "배정이 완료되었습니다.", True: "재배정이 완료되었습니다."}
 DONE_LINES = {
-    False: ("선택한 검사를 담당 검토자에게 배정했습니다.", "배정 이력에서 처리 내역을 확인할 수 있습니다."),
-    True: ("선택한 검사의 담당 검토자를 변경했습니다.", "배정 이력에서 처리 내역을 확인할 수 있습니다."),
+    False: ("선택한 검사를 담당 검토자에게 배정했습니다.", "검사 목록에서 배정 상태를 확인할 수 있습니다."),
+    True: ("선택한 검사의 담당 검토자를 변경했습니다.", "검사 목록에서 배정 상태를 확인할 수 있습니다."),
 }
-# 담당자는 저장했지만 배정 이력을 기록하지 못했을 때(제목은 완료 제목을 씀)
-DONE_HISTORY_PENDING = ("담당 검토자는 지정했지만 배정 이력을 기록하지 못했습니다.", "배정 이력 창을 열면 기록을 다시 시도합니다.")
-MSG_HISTORY_PENDING = "기록하지 못한 배정 이력 {count}건 · 창을 다시 열면 다시 시도합니다."
+# 담당자는 저장했지만 이력을 기록하지 못함
+DONE_HISTORY_PENDING = ("담당 검토자는 지정했지만 배정 이력을 기록하지 못했습니다.", "다음 배정을 할 때 기록을 다시 시도합니다.")
 FAIL_TITLES = {False: "배정이 실패하였습니다.", True: "재배정이 실패하였습니다."}
 FAIL_SAME_REVIEWER = ("이미 배정된 담당 검토자입니다.", "검토자를 다시 확인해주세요.")
 FAIL_CASE_CHANGED = ("검사 상태가 바뀌었습니다.", "목록을 새로 불러왔습니다. 다시 확인해주세요.")
@@ -126,27 +83,25 @@ FAIL_NOT_ADMIN = (MSG_NEED_ADMIN, "로그인한 사용자의 역할을 확인해
 FAIL_NOT_READY = ("배정 저장 기능이 아직 준비되지 않았습니다.", "백엔드 연결 후 다시 시도해주세요.")
 FAIL_SAVE = ("배정을 저장하지 못했습니다.", "잠시 후 다시 시도해주세요.")
 
-# 로그아웃 확인창 문구(검사 목록 화면과 같음)
+# 로그아웃 확인창 문구 (검사 목록과 같음)
 LOGOUT_TEXTS = _list.CONFIRM_TEXTS["logout"]
 
-# ── 세션 상태 키 (모두 _STATE_PREFIX로 시작, reset_state가 한꺼번에 지움) ──────────
+# ── 세션 상태 키 (_STATE_PREFIX로 시작하는 키는 reset_state가 지움) ──────────────
 
 _STATE_PREFIX = "_pacs_asg_"
 _TAB_KEY = "_pacs_asg_tab"
-_SELECTED_KEY = "_pacs_asg_selected"  # 체크한 검사의 case_id(한 건)
-_QUERY_KEY = "_pacs_asg_query"  # 환자 검색 입력칸
-_DATES_KEY = "_pacs_asg_dates"  # 등록일 칸에 들어 있는 기간(검색 전)
-_APPLIED_KEY = "_pacs_asg_applied"  # 검색 버튼으로 적용한 조건(AssignFilter)
-_USER_KEY = "_pacs_asg_user"  # 화면을 그린 사용자(배정 버튼 콜백에서 권한을 다시 확인)
+_SELECTED_KEY = "_pacs_asg_selected"  # 체크한 case_id
+_QUERY_KEY = "_pacs_asg_query"  # 검색 입력칸
+_DATES_KEY = "_pacs_asg_dates"  # 검색 전 등록일 기간
+_APPLIED_KEY = "_pacs_asg_applied"  # 적용한 검색 조건
+_USER_KEY = "_pacs_asg_user"  # 화면을 그린 사용자
 _REVIEWERS_CACHE_KEY = "_pacs_asg_reviewers_cache"
-_HISTORY_OPEN_KEY = "_pacs_asg_history_open"
-_HISTORY_CACHE_KEY = "_pacs_asg_history_cache"  # 배정 이력 창을 연 동안만 보관
-_DIALOG_KEY = "_pacs_asg_dialog"  # 열려 있는 배정 창(AssignTarget)
-_PICK_KEY = "_pacs_asg_pick"  # 배정 창에서 고른 검토자 UID
-_RESULT_KEY = "_pacs_asg_result"  # 배정 결과 안내 창(AssignResult)
-# 저장하지 못한 배정 이력 [이력 문서]. 다른 화면에 다녀와도 남도록 _STATE_PREFIX와 다른 이름을 씁니다(reset_state가 안 지움).
+_DIALOG_KEY = "_pacs_asg_dialog"  # 열린 배정 창
+_PICK_KEY = "_pacs_asg_pick"  # 고른 검토자 UID
+_RESULT_KEY = "_pacs_asg_result"  # 결과 안내 창
+# 저장하지 못한 배정 이력 (reset_state가 지우지 않도록 다른 접두어)
 _PENDING_HISTORY_KEY = "_pacs_assign_pending_history"
-_CONFIRM_KEY = "_pacs_asg_confirm"  # 로그아웃 확인창 열림
+_CONFIRM_KEY = "_pacs_asg_confirm"  # 로그아웃 확인창
 _EVENT_KEY = "_pacs_asg_event"
 _NOTICE_KEY = "_pacs_asg_notice"
 _CAL_OPEN_KEY = "_pacs_asg_cal_open"
@@ -168,26 +123,12 @@ class ReviewerLoad:
 
     uid: str
     name: str
-    pending: int  # 남은 검토(배정 완료 + 검토 중)
-    total: int  # 지금까지 배정된 전체(검토 완료 포함)
+    pending: int  # 남은 검토
+    total: int  # 배정된 전체
 
     @property
     def ratio(self) -> float:
         return self.pending / self.total if self.total else 0.0
-
-
-@dataclass(frozen=True)
-class HistoryEntry:
-    """배정 이력 한 건."""
-
-    case_id: str
-    at: datetime
-    changed_by: str  # 배정한 사람 이름
-    patient_name: str
-    exam_name: str
-    before: str  # 이전 담당자 이름(최초 배정이면 UNASSIGNED_LABEL)
-    after: str  # 새 담당자 이름
-    reassign: bool  # 재배정이면 True, 신규 배정이면 False
 
 
 @dataclass(frozen=True)
@@ -199,7 +140,7 @@ class AssignFilter:
 
 @dataclass(frozen=True)
 class AssignTarget:
-    """배정 창을 연 검사. 배정 완료 탭에서 열었으면 재배정입니다."""
+    """배정 창을 연 검사 (배정 완료 탭이면 재배정)."""
 
     case_id: str
     reassign: bool
@@ -207,17 +148,17 @@ class AssignTarget:
 
 @dataclass(frozen=True)
 class AssignRequest:
-    """배정하기 버튼으로 저장할 내용."""
+    """배정하기로 저장할 내용."""
 
     case_id: str
     reviewer_uid: str  # 새 담당 검토자
-    previous_uid: str  # 기존 담당 검토자(신규 배정이면 "")
+    previous_uid: str  # 기존 검토자 (신규 배정이면 "")
     reassign: bool
 
 
 @dataclass(frozen=True)
 class AssignResult:
-    """결과 안내 창에 보여줄 내용."""
+    """결과 안내 창 내용."""
 
     ok: bool
     reassign: bool
@@ -225,12 +166,12 @@ class AssignResult:
 
 
 class HistoryNotSavedError(Exception):
-    """담당자는 저장했지만 배정 이력을 기록하지 못했을 때 save_assignment가 냅니다(이력은 나중에 다시 저장)."""
+    """담당자는 저장했지만 배정 이력을 기록하지 못함."""
 
 
 @dataclass(frozen=True)
 class ReviewAssignEvent:
-    """사용자가 로그아웃할 때 render가 돌려주는 값(왼쪽 메뉴 이동은 components.sidebar가 돌려줌)."""
+    """render가 돌려주는 이벤트 (로그아웃)."""
 
     kind: str  # EVENT_LOGOUT
 
@@ -242,10 +183,7 @@ def _clean(value: object) -> str:
 
 
 def load_reviewers(user: CurrentUser) -> list[Reviewer]:
-    """배정할 수 있는 검토 담당자를 진료과 구분 없이 모두 불러옵니다(이름순).
-
-    진료과별로 나누기로 정하면 list_reviewers(user.department_id)처럼 진료과를 넘기면 됩니다.
-    """
+    """배정할 수 있는 검토 담당자 목록 (이름순)."""
     from src.repositories.user import list_reviewers
 
     reviewers = []
@@ -256,62 +194,8 @@ def load_reviewers(user: CurrentUser) -> list[Reviewer]:
     return sorted(reviewers, key=lambda r: (r.name, r.uid))
 
 
-def load_assignment_history(exams: list[ExamRecord], known_names: Mapping[str, str] | None = None) -> list[HistoryEntry]:
-    """불러온 검사들의 담당자 배정·변경 기록을 최신순으로 돌려줍니다.
-
-    known_names({UID: 이름})에 없는 사용자 이름만 Firestore users 문서에서 찾습니다.
-    """
-    from src.repositories.review import list_case_history
-    from src.repositories.user import get_user
-
-    histories = {exam.case_id: list_case_history(exam.case_id) for exam in exams}
-    names = dict(known_names or {})
-    uids = [
-        _clean(item.get(field))
-        for items in histories.values() for item in items
-        for field in ("changed_by", "before_value", "after_value")
-    ]
-    for uid, profile in _list._lookup_each(get_user, (u for u in uids if u and u not in names)).items():
-        names[uid] = _clean((profile or {}).get("name")) or uid
-    return history_entries(exams, histories, names)
-
-
-def history_entries(
-    exams: Iterable[ExamRecord], histories: Mapping[str, Iterable[Mapping[str, object]]], names: Mapping[str, str]
-) -> list[HistoryEntry]:
-    """케이스별 변경 이력(CaseHistory 문서들) 중 담당자 배정·변경 기록만 골라 화면용 HistoryEntry로 바꿉니다(최신순).
-
-    names({UID: 이름})에 없는 사용자는 UID를 그대로 표시합니다. 시각을 알 수 없는 기록은 뺍니다.
-    """
-    by_id = {exam.case_id: exam for exam in exams}
-    records = [
-        (by_id[case_id], item)
-        for case_id, items in histories.items() if case_id in by_id
-        for item in items if _clean(item.get("kind")) == HISTORY_ASSIGNMENT
-    ]
-    entries = []
-    for exam, item in records:
-        at = _list._to_datetime(item.get("created_at"))
-        if at is None:
-            continue
-        before = _clean(item.get("before_value"))
-        after = _clean(item.get("after_value"))
-        changed_by = _clean(item.get("changed_by"))
-        entries.append(HistoryEntry(
-            case_id=exam.case_id,
-            at=at,
-            changed_by=names.get(changed_by, changed_by) or "-",
-            patient_name=exam.patient_name,
-            exam_name=exam.exam_name,
-            before=names.get(before, before) if before else UNASSIGNED_LABEL,
-            after=names.get(after, after) or "-",
-            reassign=bool(before),
-        ))
-    return sorted(entries, key=lambda e: e.at, reverse=True)
-
-
 def reviewer_workload(reviewers: Iterable[Reviewer], exams: Iterable[ExamRecord]) -> list[ReviewerLoad]:
-    """검토 담당자마다 (남은 검토, 지금까지 배정된 전체) 건수를 셉니다. 검색 조건과 관계없이 불러온 검사 전체 기준입니다."""
+    """검토자별 (남은 검토, 배정된 전체) 건수. 불러온 검사 전체 기준."""
     exams = list(exams)
     loads = []
     for reviewer in reviewers:
@@ -322,7 +206,7 @@ def reviewer_workload(reviewers: Iterable[Reviewer], exams: Iterable[ExamRecord]
 
 
 def split_by_tab(exams: Iterable[ExamRecord]) -> dict[str, list[ExamRecord]]:
-    """검사를 탭별(미배정 / 배정 완료)로 나눕니다. 검토 중·검토 완료 검사는 어느 탭에도 넣지 않습니다."""
+    """검사를 미배정 / 배정 완료 탭으로 나눈다."""
     tabs: dict[str, list[ExamRecord]] = {TAB_UNASSIGNED: [], TAB_ASSIGNED: []}
     for exam in exams:
         for tab, status in TAB_STATUS.items():
@@ -336,37 +220,19 @@ def can_assign(user: CurrentUser) -> bool:
 
 
 def save_assignment(user: CurrentUser, request: AssignRequest) -> None:
-    """담당자 배정을 저장합니다: 배정 권한 확인 → 현재 담당자 문서 교체 → 배정 이력 추가.
+    """배정을 저장한다. 이력 저장만 실패하면 세션에 남기고 HistoryNotSavedError."""
+    from src.services import review as review_service
 
-    - 권한 확인이나 담당자 저장이 실패하면 그 예외를 그대로 냅니다(아무것도 바뀌지 않음).
-    - 담당자 저장 뒤 이력 저장이 끝내 실패하면 그 이력을 세션에 남기고 HistoryNotSavedError를 냅니다.
-      남긴 이력은 retry_pending_history()가 다시 저장합니다.
-    """
-    from src.repositories.case import save_case_assignment
-    from src.services.access_policy import require_case_assignment
-
-    require_case_assignment(user.uid)
-    now = datetime.now(timezone.utc)
-    save_case_assignment({
-        "case_id": request.case_id, "user_id": request.reviewer_uid, "assigned_by": user.uid, "assigned_at": now,
-    })
-    history = {
-        "history_id": uuid.uuid4().hex, "case_id": request.case_id, "kind": HISTORY_ASSIGNMENT,
-        "before_value": request.previous_uid or None, "after_value": request.reviewer_uid,
-        "changed_by": user.uid, "created_at": now,
-    }
-    if not save_history(history):
-        st.session_state.setdefault(_PENDING_HISTORY_KEY, []).append(history)
-        raise HistoryNotSavedError(request.case_id)
+    try:
+        review_service.assign_reviewer(user.uid, request.case_id, request.reviewer_uid, request.previous_uid or None)
+    except review_service.HistoryNotSavedError as error:
+        if not save_history(error.history):
+            st.session_state.setdefault(_PENDING_HISTORY_KEY, []).append(error.history)
+            raise HistoryNotSavedError(request.case_id) from error
 
 
 def save_history(history: Mapping[str, object], attempts: int = HISTORY_SAVE_ATTEMPTS) -> bool:
-    """배정 이력 한 건을 저장하고, 저장됐으면 True를 돌려줍니다.
-
-    - 일시적인 오류(네트워크 등)는 같은 이력(같은 history_id)으로 attempts번까지 시도합니다.
-    - "같은 history_id가 이미 있음"(ConflictError)은 앞선 시도가 실제로는 저장된 것이므로 성공으로 봅니다.
-    - 미구현·권한·입력 오류는 다시 해도 같으므로 바로 False를 돌려줍니다.
-    """
+    """배정 이력 1건 저장. 저장소 오류는 다시 시도하고, 이미 있으면 성공으로 본다."""
     from src.repositories.review import save_case_history
 
     for attempt in range(1, attempts + 1):
@@ -378,22 +244,20 @@ def save_history(history: Mapping[str, object], attempts: int = HISTORY_SAVE_ATT
         except NotImplementedError:
             _logger.info("변경 이력 저장(save_case_history)이 아직 구현되지 않았습니다.")
             return False
+        except StorageError:
+            _logger.warning("배정 이력 저장 실패(%d/%d)", attempt, attempts, exc_info=True)
         except (AppError, PermissionError):
             _logger.exception("배정 이력 저장 실패(다시 시도하지 않음)")
             return False
         except Exception:
             _logger.warning("배정 이력 저장 실패(%d/%d)", attempt, attempts, exc_info=True)
-            if attempt < attempts:
-                time.sleep(HISTORY_RETRY_SECONDS * attempt)
+        if attempt < attempts:
+            time.sleep(HISTORY_RETRY_SECONDS * attempt)
     return False
 
 
-def pending_history_count() -> int:
-    return len(st.session_state.get(_PENDING_HISTORY_KEY) or [])
-
-
 def retry_pending_history() -> int:
-    """저장하지 못하고 남겨 둔 배정 이력을 한 번씩 다시 저장합니다. 그래도 남은 건수를 돌려줍니다."""
+    """남겨 둔 배정 이력을 다시 저장하고, 남은 건수를 돌려준다."""
     pending = st.session_state.get(_PENDING_HISTORY_KEY) or []
     left = [history for history in pending if not save_history(history, attempts=1)]
     if left:
@@ -404,7 +268,7 @@ def retry_pending_history() -> int:
 
 
 def _get_reviewers(user: CurrentUser) -> tuple[list[Reviewer], bool]:
-    """세션 캐시를 거쳐 검토 담당자 목록을 가져옵니다. (목록, 불러오기 실패 여부)를 돌려줍니다."""
+    """검토 담당자 목록 (캐시 사용). (목록, 실패 여부)"""
     cached = st.session_state.get(_REVIEWERS_CACHE_KEY)
     now = time.monotonic()
     if cached is not None and cached[0] == user.uid and now - cached[1] < REVIEWER_CACHE_SECONDS:
@@ -421,30 +285,13 @@ def _get_reviewers(user: CurrentUser) -> tuple[list[Reviewer], bool]:
     return reviewers, False
 
 
-def _get_history(exams: list[ExamRecord], reviewers: list[Reviewer]) -> tuple[list[HistoryEntry], bool]:
-    """배정 이력 창을 연 동안 한 번만 불러옵니다. (이력, 불러오기 실패 여부)를 돌려줍니다."""
-    cached = st.session_state.get(_HISTORY_CACHE_KEY)
-    if cached is not None:
-        return cached
-    try:
-        result = (load_assignment_history(exams, {r.uid: r.name for r in reviewers}), False)
-    except NotImplementedError:
-        _logger.info("변경 이력 조회(list_case_history)가 아직 구현되지 않았습니다.")
-        result = ([], True)
-    except Exception:
-        _logger.exception("배정 이력 불러오기 실패")
-        result = ([], True)
-    st.session_state[_HISTORY_CACHE_KEY] = result
-    return result
-
-
 def refresh_reviewers() -> None:
-    """저장해 둔 검토 담당자 목록을 지워, 다음 화면 표시 때 새로 불러오게 합니다(배정 후 호출)."""
+    """검토 담당자 캐시를 지운다."""
     st.session_state.pop(_REVIEWERS_CACHE_KEY, None)
 
 
 def reset_state() -> None:
-    """이 화면이 세션에 저장한 값(검색 조건, 탭, 선택, 캐시 등)만 지웁니다."""
+    """이 화면의 세션 값을 지운다."""
     for key in [k for k in st.session_state.keys() if str(k).startswith(_STATE_PREFIX)]:
         del st.session_state[key]
 
@@ -452,21 +299,19 @@ def reset_state() -> None:
 # ── 검색 ────────────────────────────────────────────────────────────────────
 
 def default_filter() -> AssignFilter:
-    """기본 검색 조건: 검사 목록 화면과 같은 기본 기간(오늘을 포함한 최근 7일)."""
+    """기본 검색 조건 (최근 7일)."""
     base = _list.default_filter()
     return AssignFilter("", base.start, base.end)
 
 
 def filter_exams(exams: list[ExamRecord], condition: AssignFilter) -> list[ExamRecord]:
-    """검색어(환자명·환자 ID·케이스 ID)와 등록일 기간으로 거르고, 등록 최신순으로 돌려줍니다."""
+    """검색어와 등록일 기간으로 거른다 (최신순)."""
     return _list.filter_exams(
         exams, _list.SearchFilter(condition.query, condition.start, condition.end, _list.ALL, _list.ALL)
     )
 
 
-# ── 화면 배치 CSS ────────────────────────────────────────────────────────────
-# 크기는 화면 높이에 비례하는 --u(= 화면 높이 / 960) 단위이고, 좌표는 Figma 레이어 값을 그대로 씁니다.
-# 화면이 디자인(1440)보다 넓으면 검사 표가 넓어지고, 검토자 업무 현황(384)은 오른쪽 끝에 붙습니다.
+# ── 화면 배치 CSS (--u = 화면 높이 / 960, 좌표는 Figma 값) ────────────────────
 
 _STYLE = """
 <style>
@@ -520,7 +365,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 
 /* 절대 좌표로 배치하는 블록 */
 .st-key-pacs_asg_header, .st-key-pacs_asg_main,
-.st-key-pacs_asg_clock, .st-key-pacs_asg_logout, .st-key-pacs_asg_title, .st-key-pacs_asg_history_open,
+.st-key-pacs_asg_clock, .st-key-pacs_asg_logout, .st-key-pacs_asg_title,
 .st-key-pacs_asg_stats, .st-key-pacs_asg_filters, .st-key-pacs_asg_table, .st-key-pacs_asg_load {
   position:absolute !important;
 }
@@ -583,17 +428,6 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_asg_title { left:calc(32 * var(--u)); top:calc(25 * var(--u)); width:auto !important; white-space:nowrap; }
 .st-key-pacs_asg_title_text { font-size:calc(26 * var(--u)); line-height:calc(39 * var(--u)); font-weight:700; color:#1d1d1d; }
 .st-key-pacs_asg_subtitle { margin:calc(5 * var(--u)) 0 0 1px; font-size:calc(13 * var(--u)); line-height:calc(20 * var(--u)); color:#727272; }
-
-/* 배정 이력 버튼: 오른쪽 위, 높이 38, 안쪽 여백 9·16 */
-.st-key-pacs_asg_history_open { right:calc(30 * var(--u)); top:calc(26 * var(--u)); width:auto !important; }
-.st-key-pacs_asg_history_open [data-testid="stButton"] { display:flex !important; }
-.st-key-pacs_asg_history_open button {
-  width:auto !important; height:calc(38 * var(--u)) !important; min-height:0 !important; padding:0 calc(16 * var(--u)) !important;
-  background:#fff !important; border:1px solid #dcdcdc !important; border-radius:calc(5 * var(--u)) !important; box-shadow:none !important;
-  color:#333 !important; cursor:pointer; white-space:nowrap;
-}
-.st-key-pacs_asg_history_open button:hover { background:#f5f5f5 !important; }
-.st-key-pacs_asg_history_open button p { font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important; font-weight:500 !important; }
 
 /* 상태 카드 5개(검사 목록 화면과 같음): 높이 88, 화면 폭을 5등분 */
 .st-key-pacs_asg_stage .st-key-pacs_asg_stats {
@@ -887,55 +721,13 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_asg_load_note_title { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:700; color:#333; }
 .st-key-pacs_asg_load_note_body { font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#737373; }
 
-/* ── 화면 가운데 창(배정 이력, 로그아웃 확인): 뒤는 뿌옇게 덮고, 누르면 닫힘 ── */
-:is(.st-key-pacs_asg_modal_backdrop, .st-key-pacs_asg_hist_backdrop) {
+/* ── 화면 가운데 창(로그아웃 확인): 뒤는 뿌옇게 덮고, 누르면 닫힘 ── */
+.st-key-pacs_asg_modal_backdrop {
   position:fixed !important; inset:0; z-index:40; width:100vw !important; height:100vh !important;
   background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
 }
-:is(.st-key-pacs_asg_modal_backdrop, .st-key-pacs_asg_hist_backdrop) * { width:100% !important; height:100% !important; }
-:is(.st-key-pacs_asg_modal_backdrop, .st-key-pacs_asg_hist_backdrop) button { opacity:0; cursor:default !important; }
-
-/* 배정 이력 창: 753×705, 안쪽 여백 28·24, 줄 간격 20. 기록 목록만 스크롤 */
-.st-key-pacs_asg_stage .st-key-pacs_asg_hist {
-  position:fixed !important; z-index:41; left:50%; top:50%; transform:translate(-50%, -50%);
-  width:calc(753 * var(--u)) !important; max-width:calc(100vw - 32px) !important;
-  height:calc(705 * var(--u)) !important; max-height:calc(100vh - 32px);
-  padding:calc(28 * var(--u)) calc(24 * var(--u)) !important; gap:calc(20 * var(--u)) !important; flex-wrap:nowrap !important;
-  background:#fff; border-radius:calc(8 * var(--u)); box-shadow:0 calc(8 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.12);
-}
-.st-key-pacs_asg_hist > div { width:100% !important; flex:0 0 auto; }
-.st-key-pacs_asg_stage .st-key-pacs_asg_hist_head { flex-wrap:nowrap !important; align-items:center !important; justify-content:space-between !important; }
-.st-key-pacs_asg_hist_head > div { flex:0 0 auto !important; width:auto !important; }
-.st-key-pacs_asg_hist_title { font-size:calc(20 * var(--u)); line-height:calc(30 * var(--u)); font-weight:700; color:#333; white-space:nowrap; }
-.st-key-pacs_asg_hist_close [data-testid="stButton"] { display:flex !important; }
-.st-key-pacs_asg_hist_close button {
-  width:calc(46 * var(--u)) !important; height:calc(38 * var(--u)) !important; min-height:0 !important; padding:0 !important;
-  background:#fff !important; border:1px solid #ddd !important; border-radius:calc(5 * var(--u)) !important; box-shadow:none !important; cursor:pointer;
-}
-.st-key-pacs_asg_hist_close button:hover { background:#f5f5f5 !important; }
-.st-key-pacs_asg_hist_close button p { font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important; font-weight:500 !important; color:#333 !important; }
-.st-key-pacs_asg_hist_sub { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#737373; }
-.st-key-pacs_asg_hist_pending { margin-top:calc(-12 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#c0392b; }
-.st-key-pacs_asg_stage .st-key-pacs_asg_hist:has(.st-key-pacs_asg_hist_pending) .st-key-pacs_asg_hist_list { height:calc(528 * var(--u)) !important; }
-/* 기록 목록 높이 = 705 - 위아래 여백 56 - 제목 줄 38 - 안내 18 - 간격 40 */
-.st-key-pacs_asg_stage .st-key-pacs_asg_hist_list {
-  flex:0 0 auto !important; height:calc(553 * var(--u)) !important; min-height:0 !important; overflow-y:auto !important; overflow-x:hidden; gap:calc(20 * var(--u)) !important;
-  flex-wrap:nowrap !important; scrollbar-width:thin; scrollbar-color:#cfcfcf transparent;
-}
-.st-key-pacs_asg_hist_list > div { flex:0 0 auto !important; }
-[class*="st-key-pacs_asg_hist_day_"] {
-  padding:calc(12 * var(--u)) calc(14 * var(--u)) !important; background:#f5f5f5; white-space:pre;
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#333;
-}
-.st-key-pacs_asg_stage [class*="st-key-pacs_asg_hist_item_"] {
-  gap:calc(6 * var(--u)) !important; padding-bottom:calc(18 * var(--u)) !important; border-bottom:1px solid #e7e7e7;
-}
-[class*="st-key-pacs_asg_hist_when_"], [class*="st-key-pacs_asg_hist_kind_"] { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#737373; white-space:pre; }
-[class*="st-key-pacs_asg_hist_case_"] { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:700; color:#333; white-space:pre; }
-[class*="st-key-pacs_asg_hist_change_"] { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#333; }
-.st-key-pacs_asg_hist_empty {
-  padding-top:calc(60 * var(--u)); text-align:center; font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#858585;
-}
+.st-key-pacs_asg_modal_backdrop * { width:100% !important; height:100% !important; }
+.st-key-pacs_asg_modal_backdrop button { opacity:0; cursor:default !important; }
 
 /* ── 배정 창(Figma "검사 배정(재배정)"): 640 폭, 안쪽 여백 24·28, 줄 간격 20 ── */
 :is(.st-key-pacs_asg_dlg_backdrop, .st-key-pacs_asg_res_backdrop) {
@@ -962,7 +754,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   background:#fff !important; border:1px solid #dadada !important; border-radius:calc(5 * var(--u)) !important; box-shadow:none !important; cursor:pointer;
 }
 .st-key-pacs_asg_dlg_close button:hover { background:#f5f5f5 !important; }
-:is(.st-key-pacs_asg_hist_close, .st-key-pacs_asg_dlg_close) button :is(p, span, div) { color:#333 !important; }
+.st-key-pacs_asg_dlg_close button :is(p, span, div) { color:#333 !important; }
 .st-key-pacs_asg_dlg_close button p { font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important; font-weight:500 !important; color:#333 !important; }
 .st-key-pacs_asg_dlg_guide { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#737373; }
 /* 선택한 검사·기존 검토자 칸: 배경 #f7f7f7, 안쪽 여백 12·16, 줄 간격 8 */
@@ -1126,14 +918,14 @@ def _selected() -> str | None:
 
 
 def _switch_tab(tab: str) -> None:
-    """탭을 바꾸면 체크를 지웁니다(다른 탭의 검사가 배정 창에 열리지 않게)."""
+    """탭을 바꾸면 체크를 지운다."""
     if tab != _current_tab():
         st.session_state[_TAB_KEY] = tab
         st.session_state.pop(_SELECTED_KEY, None)
 
 
 def _toggle(case_id: str) -> None:
-    """줄을 누르면 그 검사만 체크합니다(기존 체크는 풀림). 체크된 줄을 다시 누르면 풀립니다."""
+    """줄을 누르면 그 검사만 체크 (다시 누르면 해제)."""
     if _selected() == case_id:
         st.session_state.pop(_SELECTED_KEY, None)
     else:
@@ -1146,7 +938,7 @@ def _clear_dialog() -> None:
 
 
 def _on_assign() -> None:
-    """배정 버튼: 업무 담당자인지 다시 확인하고, 체크한 검사의 배정 창(배정 완료 탭이면 재배정 창)을 엽니다."""
+    """배정 버튼: 체크한 검사의 배정 창을 연다."""
     user = st.session_state.get(_USER_KEY)
     if not isinstance(user, CurrentUser) or not can_assign(user):
         st.session_state[_NOTICE_KEY] = MSG_NEED_ADMIN
@@ -1164,7 +956,7 @@ def _pick_reviewer(uid: str) -> None:
 
 
 def _close_assign() -> None:
-    """배정 창의 ×·취소·바깥: 저장하지 않고 닫습니다(체크는 그대로)."""
+    """배정 창을 저장 없이 닫는다."""
     _clear_dialog()
 
 
@@ -1177,13 +969,7 @@ def _close_result() -> None:
 
 
 def _on_assign_submit() -> None:
-    """배정하기: 최신 상태를 다시 확인하고 저장한 뒤, 완료·실패 안내 창을 띄웁니다.
-
-    - 재배정에서 기존 검토자를 고르면 저장하지 않고 실패 안내를 띄우고, 배정 창은 그대로 둡니다(다시 고르기).
-    - 그 사이 검사 상태가 바뀌었거나 저장에 실패하면 배정 창을 닫고 실패 안내를 띄웁니다.
-    - 성공하면 체크와 배정 창을 지우고, 목록·검토자 업무 현황을 새로 불러옵니다.
-    - 담당자는 저장했지만 이력을 기록하지 못하면 완료로 안내하되, 이력을 기록하지 못했다고 알립니다.
-    """
+    """배정하기: 최신 상태를 확인하고 저장한 뒤 결과 안내 창을 띄운다."""
     state = st.session_state
     target = state.get(_DIALOG_KEY)
     user = state.get(_USER_KEY)
@@ -1196,7 +982,7 @@ def _on_assign_submit() -> None:
         _show_result(False, reassign, FAIL_NOT_ADMIN)
         return
 
-    _list.refresh_exams()  # 다른 사람이 그 사이 배정했을 수 있으니 최신 목록으로 확인합니다.
+    _list.refresh_exams()  # 그사이 바뀌었을 수 있으니 최신 목록으로 확인
     exams, _ = _list._get_exams(user)
     exam = next((e for e in exams if e.case_id == target.case_id), None)
     expected = STATUS_ASSIGNED if reassign else STATUS_UNASSIGNED
@@ -1213,11 +999,11 @@ def _on_assign_submit() -> None:
     request = AssignRequest(
         case_id=target.case_id, reviewer_uid=reviewer_uid, previous_uid=previous_uid, reassign=reassign,
     )
-    retry_pending_history()  # 전에 기록하지 못한 이력이 있으면 먼저 다시 저장해 봅니다.
+    retry_pending_history()  # 남겨 둔 이력 먼저 다시 저장
     try:
         save_assignment(user, request)
     except HistoryNotSavedError:
-        # 담당자는 바뀌었으므로 완료로 안내하고, 이력은 세션에 남겨 나중에 다시 저장합니다.
+        # 담당자는 바뀌었으므로 완료로 안내
         _clear_dialog()
         state.pop(_SELECTED_KEY, None)
         _list.refresh_exams()
@@ -1225,7 +1011,7 @@ def _on_assign_submit() -> None:
         _show_result(True, reassign, DONE_HISTORY_PENDING)
         return
     except NotImplementedError:
-        _logger.info("배정 저장 기능(save_case_assignment 등)이 아직 구현되지 않았습니다.")
+        _logger.info("배정 저장 기능(access_policy.require_case_assignment 등)이 아직 구현되지 않았습니다.")
         lines = FAIL_NOT_READY
     except (AppError, PermissionError) as error:
         lines = (str(error) or FAIL_SAVE[0], FAIL_SAVE[1])
@@ -1240,25 +1026,12 @@ def _on_assign_submit() -> None:
         _show_result(True, reassign, DONE_LINES[reassign])
         return
     _clear_dialog()
-    _list.refresh_exams()  # 응답만 늦게 실패한 경우 실제로는 저장됐을 수 있으니 목록을 새로 불러옵니다.
+    _list.refresh_exams()  # 실제로는 저장됐을 수 있어 새로 불러옴
     _show_result(False, reassign, lines)
-
-
-def _open_history() -> None:
-    _cal_close()
-    st.session_state[_HISTORY_OPEN_KEY] = True
-    st.session_state.pop(_HISTORY_CACHE_KEY, None)  # 열 때마다 최신 이력을 불러옵니다.
-    retry_pending_history()  # 기록하지 못한 이력이 있으면 먼저 다시 저장해 이번 목록에 나오게 합니다.
-
-
-def _close_history() -> None:
-    st.session_state.pop(_HISTORY_OPEN_KEY, None)
-    st.session_state.pop(_HISTORY_CACHE_KEY, None)
 
 
 def _ask_logout() -> None:
     _cal_close()
-    _close_history()
     st.session_state[_CONFIRM_KEY] = True
 
 
@@ -1272,7 +1045,7 @@ def _on_confirm_logout() -> None:
 
 
 def _pending_dates() -> tuple[date, date]:
-    """등록일 칸에 지금 들어 있는 기간(검색 버튼을 누르기 전). 고른 적이 없으면 적용된 조건의 기간입니다."""
+    """검색 전 등록일 칸의 기간 (없으면 적용된 기간)."""
     dates = st.session_state.get(_DATES_KEY)
     if dates:
         return dates
@@ -1281,7 +1054,7 @@ def _pending_dates() -> tuple[date, date]:
 
 
 def _on_search() -> None:
-    """입력한 검색어와 등록일 기간을 적용합니다. 입력칸 값은 그대로 두고, 선택은 지웁니다."""
+    """검색어와 등록일 기간을 적용하고 체크를 지운다."""
     _cal_close()
     start, end = _pending_dates()
     if start > end:
@@ -1289,11 +1062,11 @@ def _on_search() -> None:
     query = str(st.session_state.get(_QUERY_KEY) or "").strip()
     st.session_state[_APPLIED_KEY] = AssignFilter(query, start, end)
     st.session_state.pop(_SELECTED_KEY, None)
-    _list.refresh_exams()  # 검색할 때는 최신 목록으로 다시 불러옵니다.
+    _list.refresh_exams()
     refresh_reviewers()
 
 
-# 등록일 달력(검사 목록 화면과 같은 동작)
+# 등록일 달력
 
 def _cal_toggle() -> None:
     state = st.session_state
@@ -1312,7 +1085,7 @@ def _cal_close() -> None:
 
 
 def _cal_pick(day: date) -> None:
-    """첫 번째로 누른 날은 시작일, 두 번째는 종료일(앞 날짜를 누르면 둘을 바꿔 정렬)."""
+    """첫 번째 누른 날은 시작일, 두 번째는 종료일."""
     state = st.session_state
     start, end = state.get(_CAL_DRAFT_KEY) or (day, day)
     if end is not None:
@@ -1336,7 +1109,7 @@ def _cal_move(step: int) -> None:
 
 
 def _cal_apply() -> None:
-    """고른 기간을 등록일 칸에 넣고 달력을 닫습니다. 목록에는 검색 버튼을 누를 때 적용됩니다."""
+    """고른 기간을 등록일 칸에 넣고 달력을 닫는다."""
     draft = st.session_state.get(_CAL_DRAFT_KEY)
     if draft:
         start, end = draft
@@ -1351,7 +1124,7 @@ _text = _list._text
 
 @st.fragment(run_every=1)
 def _render_clock() -> None:
-    """상단 바의 실시간 시계. 1초마다 이 부분만 다시 그립니다."""
+    """상단 시계 (1초마다 갱신)."""
     _text("pacs_asg_clock", f"{datetime.now(KST):%Y. %m. %d. %H:%M:%S}")
 
 
@@ -1372,8 +1145,6 @@ def _render_title() -> None:
         with st.container(key="pacs_asg_title_text"):
             st.title("검토 배정", anchor=False)
         _text("pacs_asg_subtitle", "검토자 업무 현황을 확인하고 검사에 검토 담당자를 배정하세요.")
-    with st.container(key="pacs_asg_history_open"):
-        st.button("배정 이력", key="pacs_asg_history_button", on_click=_open_history)
 
 
 def _render_stats(exams: list[ExamRecord]) -> None:
@@ -1395,7 +1166,7 @@ def _render_stats(exams: list[ExamRecord]) -> None:
 
 
 def _render_calendar() -> None:
-    """등록일 기간 선택 달력(검사 목록 화면과 같은 디자인). 적용을 눌러야 등록일 칸에 들어갑니다."""
+    """등록일 기간 선택 달력."""
     state = st.session_state
     start, end = state.get(_CAL_DRAFT_KEY) or _pending_dates()
     month = state.get(_CAL_MONTH_KEY) or _list._month_start(end or start)
@@ -1472,7 +1243,7 @@ def _render_filters() -> None:
 
 
 def _render_row(index: int, exam: ExamRecord, selectable: bool, checked: bool) -> None:
-    """검사 한 줄. 업무 담당자는 줄을 눌러 체크(한 건만)할 수 있고, 다른 역할은 체크박스 없이 보기만 합니다."""
+    """검사 한 줄 (업무 담당자만 체크 가능)."""
     kind = ("selrow" if checked else "row") if selectable else "viewrow"
     with st.container(key=f"pacs_asg_{kind}_{index}"):
         _text(f"pacs_asg_cname_{index}", exam.patient_name)
@@ -1498,7 +1269,7 @@ def _render_table(user: CurrentUser, tabs: dict[str, list[ExamRecord]], tab: str
                         f"{TAB_STATUS[name]}  {len(tabs[name])}", key=f"pacs_asg_tabbtn_{name}",
                         on_click=_switch_tab, args=(name,),
                     )
-            if selectable:  # 배정 버튼은 업무 담당자에게만 보입니다. 체크한 검사가 없으면 꺼집니다.
+            if selectable:  # 업무 담당자만, 체크가 없으면 꺼짐
                 with st.container(key="pacs_asg_assign"):
                     st.button(
                         "배정", key="pacs_asg_assign_button", width="stretch",
@@ -1530,7 +1301,7 @@ def _render_workload(loads: list[ReviewerLoad], failed: bool) -> None:
                     with st.container(key=f"pacs_asg_rv_count_{index}"):
                         st.markdown(f"**{load.pending}** / {load.total}건")
                     with st.container(key=f"pacs_asg_rv_bar_{index}"):
-                        # 막대 길이 = 남은 검토 / 지금까지 배정된 전체 (숫자로만 만든 HTML)
+                        # 막대 길이 = 남은 검토 / 배정된 전체
                         st.markdown(
                             f'<div class="pacs-asg-bar"><div style="width:{round(load.ratio * 100, 1)}%"></div></div>',
                             unsafe_allow_html=True,
@@ -1540,53 +1311,12 @@ def _render_workload(loads: list[ReviewerLoad], failed: bool) -> None:
             _text("pacs_asg_load_note_body", "현재 검토자의 업무량을 확인하고,\n검사를 배정하세요.")
 
 
-def _day_label(day: date) -> str:
-    """배정 이력의 날짜 줄: 2026.11.12  ·  오늘 / 어제 / 요일"""
-    today = _list._today()
-    if day == today:
-        suffix = "오늘"
-    elif day == today - timedelta(days=1):
-        suffix = "어제"
-    else:
-        suffix = f"{WEEKDAY_LABELS[(day.weekday() + 1) % 7]}요일"
-    return f"{day:%Y.%m.%d}  ·  {suffix}"
-
-
-def _render_history(entries: list[HistoryEntry], failed: bool) -> None:
-    """배정 이력 창(Figma "배정 이력"): 날짜별로 묶어 최신순으로 보여주고, 목록은 스크롤합니다."""
-    st.button("배정 이력 닫기", key="pacs_asg_hist_backdrop", on_click=_close_history)
-    with st.container(key="pacs_asg_hist"):
-        with st.container(key="pacs_asg_hist_head", horizontal=True):
-            _text("pacs_asg_hist_title", "배정 이력")
-            with st.container(key="pacs_asg_hist_close"):
-                st.button("×", key="pacs_asg_hist_close_button", on_click=_close_history)
-        _text("pacs_asg_hist_sub", "검토자 지정 및 변경 내역을 확인하세요.")
-        pending = pending_history_count()
-        if pending:
-            _text("pacs_asg_hist_pending", MSG_HISTORY_PENDING.format(count=pending))
-        with st.container(key="pacs_asg_hist_list"):
-            if failed or not entries:
-                _text("pacs_asg_hist_empty", MSG_HISTORY_FAILED if failed else MSG_HISTORY_EMPTY, align="center")
-                return
-            current_day = None
-            for index, entry in enumerate(entries):
-                at = entry.at.astimezone(KST)
-                if at.date() != current_day:
-                    current_day = at.date()
-                    _text(f"pacs_asg_hist_day_{index}", _day_label(current_day))
-                with st.container(key=f"pacs_asg_hist_item_{index}"):
-                    _text(f"pacs_asg_hist_when_{index}", f"{at:%H:%M}  ·  {entry.changed_by}")
-                    _text(f"pacs_asg_hist_case_{index}", f"{entry.patient_name}  ·  {entry.exam_name or '-'}")
-                    _text(f"pacs_asg_hist_change_{index}", f"{entry.before} → {entry.after}")
-                    _text(f"pacs_asg_hist_kind_{index}", "재배정" if entry.reassign else "신규 배정")
-
-
 def _reviewer_name(uid: str, loads: list[ReviewerLoad]) -> str:
     return next((load.name for load in loads if load.uid == uid), uid) or "-"
 
 
 def _render_assign(target: AssignTarget, exam: ExamRecord, loads: list[ReviewerLoad], reviewers_failed: bool) -> None:
-    """배정 창(Figma "검사 배정", "검사 배정(재배정)"). 검토자를 하나 골라야 배정하기 버튼이 켜집니다."""
+    """배정 창. 검토자를 골라야 배정하기가 켜진다."""
     picked = st.session_state.get(_PICK_KEY)
     st.button("배정 창 닫기", key="pacs_asg_dlg_backdrop", on_click=_close_assign)
     with st.container(key="pacs_asg_dlg"):
@@ -1629,7 +1359,7 @@ def _render_assign(target: AssignTarget, exam: ExamRecord, loads: list[ReviewerL
 
 
 def _render_result(result: AssignResult) -> None:
-    """배정 결과 안내 창(Figma "배정 완료 안내", "배정 실패 안내"): 확인·바깥을 누르면 닫힙니다."""
+    """배정 결과 안내 창."""
     title = (DONE_TITLES if result.ok else FAIL_TITLES)[result.reassign]
     message, detail = result.lines
     st.button("안내 닫기", key="pacs_asg_res_backdrop", on_click=_close_result)
@@ -1655,7 +1385,7 @@ def _render_logout_confirm() -> None:
 
 
 def render(user: CurrentUser) -> ReviewAssignEvent | None:
-    """검토 배정 화면을 그립니다. 다른 화면으로 이동할 버튼이 눌리면 ReviewAssignEvent를 돌려줍니다."""
+    """검토 배정 화면을 그린다. 로그아웃하면 ReviewAssignEvent를 돌려준다."""
     st.html(_STYLE)
     state = st.session_state
     state[_USER_KEY] = user
@@ -1670,13 +1400,13 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
     tabs = split_by_tab(filter_exams(exams, condition))
     tab = _current_tab()
 
-    # 검색·상태 변경으로 탭에서 사라진 검사는 체크를 풉니다. 업무 담당자가 아니면 체크하지 않습니다.
+    # 탭에서 사라진 검사는 체크 해제
     selected = _selected()
     if selected and (not can_assign(user) or selected not in {e.case_id for e in tabs[tab]}):
         state.pop(_SELECTED_KEY, None)
         selected = None
     loads = reviewer_workload(reviewers, exams)
-    # 배정 창: 업무 담당자만, 연 검사가 아직 목록에 있을 때만 그립니다.
+    # 배정 창: 업무 담당자만, 검사가 목록에 있을 때만
     target = state.get(_DIALOG_KEY)
     target_exam = None
     if isinstance(target, AssignTarget):
@@ -1693,8 +1423,6 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
             _render_filters()
             _render_table(user, tabs, tab, selected, load_failed)
             _render_workload(loads, reviewers_failed)
-        if state.get(_HISTORY_OPEN_KEY):
-            _render_history(*_get_history(exams, reviewers))
         if target is not None and target_exam is not None:
             _render_assign(target, target_exam, loads, reviewers_failed)
         result = state.get(_RESULT_KEY)
@@ -1707,9 +1435,8 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
 
 
 if __name__ == "__main__":
-    # 단독 실행 시 미리보기 사용자(업무 담당자)로 화면을 봅니다. 백엔드 연결 전이라 목록은 비어 있을 수 있습니다.
+    # 단독 실행: 미리보기 사용자(업무 담당자)로 화면 확인
     st.set_page_config(page_title="PACS 검토 배정", layout="wide")
-    # 왼쪽 사이드바는 app.py가 그리는 공통 부품이라, 미리보기에서도 같은 부품으로 그립니다(메뉴 이동은 안내만).
     from src.ui.components import sidebar
 
     if sidebar.render(sidebar.SCREEN_REVIEW_ASSIGN) is not None:
