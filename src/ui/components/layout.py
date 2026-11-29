@@ -42,19 +42,36 @@ MENUS = (
 )
 
 
+def _can_register(uid: str) -> bool:
+    """등록 담당자인지 (access_policy.require_case_registration이 PermissionError를 내지 않으면 True)."""
+    from src.services.access_policy import require_case_registration
+
+    try:
+        require_case_registration(uid)
+    except PermissionError:
+        return False
+    return True
+
+
 def _screen_rules() -> dict[str, Callable[[str], bool]]:
     """화면별 열람 조건 {화면: 권한 함수(uid) -> bool}. 여기 없는 화면은 모두가 연다."""
     from src.services.review import can_assign
 
     return {
+        SCREEN_CASE_REGISTER: _can_register,  # 등록 담당자만
         SCREEN_REVIEW_ASSIGN: can_assign,  # 업무 담당자만
     }
 
 
+def can_open(uid: str, screen: str) -> bool:
+    """사용자가 그 화면을 열 수 있는지 (화면 입구 확인용)."""
+    rule = _screen_rules().get(screen)
+    return rule is None or rule(uid)
+
+
 def allowed_screens(uid: str) -> list[str]:
     """사용자가 열 수 있는 화면 (메뉴 순서)."""
-    rules = _screen_rules()
-    return [screen for screen, _label in MENUS if screen not in rules or rules[screen](uid)]
+    return [screen for screen, _label in MENUS if can_open(uid, screen)]
 
 
 LOGOUT = "logout"  # render 반환값: 로그아웃 확인
