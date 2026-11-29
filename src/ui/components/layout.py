@@ -1,21 +1,17 @@
-"""PACS 공통 화면 틀: 왼쪽 사이드바(WORKSPACE 메뉴) + 상단 바 + 로그아웃 확인창.
+"""공통 화면 틀: 사이드바(WORKSPACE 메뉴) + 상단 바 + 로그아웃 확인창.
 
-화면마다 따로 그리지 않고 app.py가 화면 본문을 그리기 전에 한 번 render를 호출한다.
-화면(검사 목록·등록·배정·영상 뷰어)은 본문만 그리고, 왼쪽 204·위쪽 64 자리는 비워 둔다.
+app.py가 화면 본문보다 먼저 render를 한 번 호출한다. 화면은 왼쪽 204·위쪽 64를 비우고 본문만 그린다.
 
-    screens = layout.allowed_screens(user.uid)        # 권한에 맞는 화면만
-    if current_screen not in screens:                 # 권한 없는 화면은 열지 않는다
+    screens = layout.allowed_screens(user.uid)
+    if current_screen not in screens:        # 권한 없는 화면은 열지 않음
         current_screen = screens[0]
     target = layout.render(current_screen, screens, user=user)
-    if target == layout.LOGOUT:
-        ...로그아웃 처리 (session.logout())
-    elif target is not None:                          # 다른 메뉴를 누름
-        ...떠나는 화면 정리(reset_state 등) 후 current_screen = target, st.rerun()
+    if target == layout.LOGOUT: ...          # session.logout()
+    elif target is not None: ...             # 화면 전환
 
-- 권한별 메뉴: 화면별 열람 조건은 _screen_rules 한곳에 둔다. 권한 판단 자체는 services(access_policy)가 한다.
-- 메뉴는 보이는 순서대로 배치하므로 빠진 메뉴 자리가 비지 않는다.
-- 화면 가운데 창이 열리면 사이드바와 상단 바도 흐리게 덮인다. 화면 쪽 규칙: 흐린 덮개 버튼의 key는
-  pacs_..._backdrop, 달력처럼 투명한 덮개는 pacs_..._cal_backdrop으로 짓는다.
+- 권한별 메뉴: 화면별 조건은 _screen_rules에만 둔다 (판단은 services/access_policy).
+- 화면 가운데 창의 덮개 key를 pacs_..._backdrop으로 지으면 사이드바·상단 바도 흐리게 덮인다
+  (달력처럼 투명한 덮개는 pacs_..._cal_backdrop).
 """
 
 from __future__ import annotations
@@ -29,14 +25,14 @@ from typing import Protocol
 
 import streamlit as st
 
-# ── 화면 이름 (render의 active 인자와 반환값) ─────────────────────────────────
+# ── 화면과 메뉴 ──────────────────────────────────────────────────────────────
 
 SCREEN_CASE_LIST = "case_list"
 SCREEN_CASE_REGISTER = "case_register"
 SCREEN_REVIEW_ASSIGN = "review_assign"
 SCREEN_IMAGE_VIEWER = "image_viewer"
 
-# (화면 이름, 메뉴 글자) — 위에서부터 이 순서로 그립니다.
+# (화면 이름, 메뉴 글자): 이 순서로 그린다
 MENUS = (
     (SCREEN_CASE_LIST, "검사 목록"),
     (SCREEN_CASE_REGISTER, "검사 등록"),
@@ -46,7 +42,7 @@ MENUS = (
 
 
 def _screen_rules() -> dict[str, Callable[[str], bool]]:
-    """화면별 열람 조건 {화면 이름: 권한 함수(uid) -> bool}. 없는 화면은 모든 사용자가 엽니다."""
+    """화면별 열람 조건 {화면: 권한 함수(uid) -> bool}. 여기 없는 화면은 모두가 연다."""
     from src.services.review import can_assign
 
     return {
@@ -55,17 +51,17 @@ def _screen_rules() -> dict[str, Callable[[str], bool]]:
 
 
 def allowed_screens(uid: str) -> list[str]:
-    """사용자가 열 수 있는 화면 이름을 메뉴 순서대로 돌려줍니다."""
+    """사용자가 열 수 있는 화면 (메뉴 순서)."""
     rules = _screen_rules()
     return [screen for screen, _label in MENUS if screen not in rules or rules[screen](uid)]
 
 
-LOGOUT = "logout"  # render가 돌려주는 로그아웃 신호 (로그아웃 확인창에서 확인)
+LOGOUT = "logout"  # render 반환값: 로그아웃 확인
 
 # ── 상단 바 ─────────────────────────────────────────────────────────────────
 
 ROLE_LABELS = {"REGISTRAR": "등록 담당자", "REVIEWER": "검토 담당자", "ADMIN": "업무 담당자"}
-USER_NAME_FALLBACK = "사용자"  # 이름이 없을 때
+USER_NAME_FALLBACK = "사용자"  # 이름이 없을 때 표시
 CRUMB_HOME = "워크스페이스"
 LOGOUT_TEXTS = (
     "로그아웃하시겠습니까?",
@@ -76,14 +72,14 @@ _KST = timezone(timedelta(hours=9), "KST")
 
 
 class LayoutUser(Protocol):
-    """상단 바에 필요한 사용자 정보 (case_list.CurrentUser 등)."""
+    """상단 바에 필요한 사용자 정보 (role, name)."""
 
     role: str
     name: str
 
 
 def role_label(user: LayoutUser) -> str:
-    """상단 바에 표시할 역할 이름 (예: 등록 담당자)."""
+    """역할 표시 이름 (예: 등록 담당자)."""
     return ROLE_LABELS.get(user.role, user.role)
 
 
@@ -94,16 +90,16 @@ SERVER_TITLE = "서버 연결 정상"
 SERVER_SUB = "DICOM 서비스 운영 중"
 VERSION_LABEL = "PACS  /  v1.1"
 
-WIDTH = 204  # 사이드바 폭(Figma 기준 px). 실제 폭은 WIDTH × 화면 높이 / 960
+WIDTH = 204  # 사이드바 폭 (Figma px)
 
-_CLICKED_KEY = "_pacs_nav_clicked"  # 누른 메뉴의 화면 이름 또는 LOGOUT (다음 render가 돌려주고 지움)
-_CONFIRM_KEY = "_pacs_top_confirm"  # 로그아웃 확인창 열림
+_CLICKED_KEY = "_pacs_nav_clicked"  # 누른 메뉴 또는 LOGOUT
+_CONFIRM_KEY = "_pacs_top_confirm"  # 로그아웃 확인창
 
 
-# ── 아이콘 (Figma에서 받은 SVG) ──────────────────────────────────────────────
+# ── 아이콘 (Figma SVG) ───────────────────────────────────────────────────────
 
-_ON_COLOR = "#202020"  # 지금 화면 메뉴(밝은 바탕)
-_OFF_COLOR = "#C1C1C1"  # 다른 메뉴(어두운 바탕)
+_ON_COLOR = "#202020"  # 지금 화면 메뉴
+_OFF_COLOR = "#C1C1C1"  # 다른 메뉴
 _STROKE = 'stroke-linecap="round" stroke-linejoin="round"'
 
 
@@ -115,11 +111,11 @@ def _svg(width: float, height: float, body: str) -> str:
 
 
 def _css_icon(svg: str) -> str:
-    """CSS background-image에 넣을 수 있는 data URI를 만듭니다."""
+    """SVG → CSS background-image용 data URI."""
     return "url('data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii") + "')"
 
 
-# 메뉴 아이콘(20×20). 선 색 자리는 @C@로 두고, 켜짐·꺼짐 색으로 바꿔 씁니다.
+# 메뉴 아이콘 (20×20). @C@ 자리에 켜짐·꺼짐 색을 넣는다
 _MENU_ICONS = {
     # 목록(문서 + 세 줄)
     SCREEN_CASE_LIST: (
@@ -129,7 +125,7 @@ _MENU_ICONS = {
         f'<path d="M6.66667 6.66667H13.3333M6.66667 10H13.3333M6.66667 13.3333H10.8333" '
         f'stroke-width="1.6" {_STROKE} stroke="@C@"/>'
     ),
-    # 등록: 문서(14×16)와 더하기(6×6)를 Figma 배치대로 합칩니다.
+    # 등록: 문서 + 더하기
     SCREEN_CASE_REGISTER: (
         '<g transform="translate(3 2)">'
         f'<path d="M8.25 0.75H2.25C1.85218 0.75 1.47064 0.908035 1.18934 1.18934C0.908035 1.47064 0.75 1.85218 0.75 2.25'
@@ -141,7 +137,7 @@ _MENU_ICONS = {
         '<g transform="translate(7 9.25)"><path d="M3 0.75V5.25M0.75 3H5.25" stroke-width="1.5" '
         'stroke-linecap="round" stroke="@C@"/></g>'
     ),
-    # 배정: 사람(10.5×15.75)과 체크(6.5×4.75)를 Figma 배치대로 합칩니다.
+    # 배정: 사람 + 체크
     SCREEN_REVIEW_ASSIGN: (
         '<g transform="translate(2 2.25)">'
         f'<path d="M8.25 3.75C8.25 5.40685 6.90685 6.75 5.25 6.75C3.59315 6.75 2.25 5.40685 2.25 3.75'
@@ -153,7 +149,7 @@ _MENU_ICONS = {
         f'<g transform="translate(11.5 7)"><path d="M0.75 2L2.75 4L5.75 0.750004" stroke-width="1.5" '
         f'{_STROKE} stroke="@C@"/></g>'
     ),
-    # 영상 뷰어: 모니터(Figma 17.6×16.6을 20×20 위치에 맞춤)
+    # 영상 뷰어: 모니터
     SCREEN_IMAGE_VIEWER: (
         '<g transform="translate(1.2 2.2)">'
         f'<path d="M2.3 0.8H15.3C16.1284 0.8 16.8 1.47157 16.8 2.3V10.3C16.8 11.1284 16.1284 11.8 15.3 11.8H2.3'
@@ -181,14 +177,13 @@ def _menu_icon(screen: str, on: bool) -> str:
     return _css_icon(_svg(20, 20, _MENU_ICONS[screen].replace("@C@", _ON_COLOR if on else _OFF_COLOR)))
 
 
-# ── CSS ─────────────────────────────────────────────────────────────────────
-# 크기는 화면 높이에 비례하는 --u(= 화면 높이 / 960) 단위이고, 좌표는 Figma 레이어 값을 그대로 씁니다.
+# ── CSS (--u = 화면 높이 / 960, 좌표는 Figma 값) ──────────────────────────────
 
 _STYLE = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap');
 [data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stSidebar"] { display:none !important; }
-/* 일반 배치 화면(영상 뷰어 등)의 본문이 사이드바 뒤에 가려지지 않게 합니다. 좌표 고정 화면(검사 목록 등)은 영향 없음. */
+/* 일반 배치 화면(영상 뷰어 등): 본문을 사이드바 폭만큼 띄움 */
 .stMainBlockContainer { padding-left:calc(@WIDTH@ * 100vh / 960 + 2rem) !important; }
 
 .st-key-pacs_nav {
@@ -198,7 +193,7 @@ _STYLE = """
   font-family:'Noto Sans KR', sans-serif; font-weight:400;
 }
 .st-key-pacs_nav * { box-sizing:border-box; }
-/* Streamlit 요소의 기본 간격·여백·글꼴을 없앱니다. */
+/* Streamlit 기본 간격·여백·글꼴 제거 */
 .st-key-pacs_nav [data-testid="stVerticalBlock"], .st-key-pacs_nav [data-testid="stHorizontalBlock"] { gap:0 !important; }
 .st-key-pacs_nav [data-testid="stElementContainer"] { margin:0 !important; }
 .st-key-pacs_nav [data-testid="stMarkdown"], .st-key-pacs_nav [data-testid="stMarkdownContainer"],
@@ -215,13 +210,13 @@ _STYLE = """
   content:''; position:absolute; left:calc(20 * var(--u)); top:calc(111 * var(--u));
   width:calc(164 * var(--u)); height:1px; background:#363636;
 }
-/* 화면 가운데 창이 열리면(흐린 덮개 *_backdrop) 사이드바·상단 바도 같이 흐리게 덮고 누를 수 없게 합니다. */
+/* 화면 가운데 창(*_backdrop)이 열리면 사이드바·상단 바도 흐리게 덮음 */
 .stApp:has([class*="st-key-pacs_"][class*="_backdrop"]:not([class*="_cal_backdrop"])) :is(.st-key-pacs_nav, .st-key-pacs_top)::after {
   content:''; position:absolute; inset:0; z-index:10;
   background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
 }
 
-/* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
+/* 절대 좌표 글자 칸: 내용 너비, 한 줄 */
 .st-key-pacs_nav_brand, .st-key-pacs_nav_workspace, .st-key-pacs_nav_server, .st-key-pacs_nav_version {
   position:absolute !important; width:auto !important; white-space:nowrap;
 }
@@ -260,7 +255,7 @@ _STYLE = """
   font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#8e8e8e;
 }
 
-/* 메뉴 버튼: 180×44, 52 간격, 아이콘 (14, 12), 글자 x 46. 지금 화면은 밝은 바탕 + 굵은 글자 */
+/* 메뉴 버튼 180×44 (지금 화면은 밝은 바탕 + 굵은 글자) */
 [class*="st-key-pacs_nav_menu_"], [class*="st-key-pacs_nav_active_"] {
   position:absolute !important; left:calc(12 * var(--u)); width:calc(180 * var(--u)) !important; height:calc(44 * var(--u));
 }
@@ -278,7 +273,7 @@ _STYLE = """
 .st-key-pacs_nav [data-testid="stButton"] button p {
   font-size:calc(14 * var(--u)) !important; line-height:calc(21 * var(--u)) !important; color:#c1c1c1 !important;
 }
-/* 위의 공통 버튼 규칙보다 우선하도록 .st-key-pacs_nav와 [data-testid="stButton"]을 같이 씁니다. */
+/* 공통 버튼 규칙보다 우선 */
 .st-key-pacs_nav [class*="st-key-pacs_nav_menu_"] [data-testid="stButton"] button:hover { background-color:#242424 !important; }
 .st-key-pacs_nav [class*="st-key-pacs_nav_active_"] [data-testid="stButton"] button { background-color:#f2f2f2 !important; cursor:default !important; }
 .st-key-pacs_nav [class*="st-key-pacs_nav_active_"] [data-testid="stButton"] button p { color:#202020 !important; font-weight:700 !important; }
@@ -288,7 +283,7 @@ _STYLE = """
 
 
 def _menu_rules(screens: tuple[str, ...]) -> str:
-    """보이는 메뉴마다 세로 위치(174부터 52 간격)와 켜짐·꺼짐 아이콘 규칙을 만듭니다."""
+    """보이는 메뉴의 위치(174부터 52 간격)와 아이콘 CSS. 빠진 메뉴 자리는 비우지 않는다."""
     rules = []
     for index, screen in enumerate(screens):
         top = f"top:calc({174 + 52 * index} * var(--u));"
@@ -300,11 +295,11 @@ def _menu_rules(screens: tuple[str, ...]) -> str:
 
 _BASE_CSS = _STYLE.replace("@WIDTH@", str(WIDTH)).replace("@ICON_SHIELD@", _css_icon(_ICON_SHIELD))
 
-HEADER_HEIGHT = 64  # 상단 바 높이(Figma 기준 px)
+HEADER_HEIGHT = 64  # 상단 바 높이 (Figma px)
 
 _TOP_STYLE = """
 <style>
-/* 일반 배치 화면(영상 뷰어 등)의 본문이 상단 바 뒤에 가려지지 않게 합니다. */
+/* 일반 배치 화면: 본문을 상단 바 높이만큼 띄움 */
 .stMainBlockContainer { padding-top:calc(@HEIGHT@ * 100vh / 960 + 1rem) !important; }
 
 :is(.st-key-pacs_top, .st-key-pacs_top_confirm) { --u:calc(100vh / 960); font-family:'Noto Sans KR', sans-serif; color:#222; }
@@ -318,7 +313,7 @@ _TOP_STYLE = """
 :is(.st-key-pacs_top, .st-key-pacs_top_confirm) button { font-family:inherit !important; }
 :is(.st-key-pacs_top, .st-key-pacs_top_confirm) :is([data-testid="stButtonShortcut"], kbd) { display:none !important; }
 
-/* ── 상단 바: 사이드바 오른쪽, 높이 64, 고정 ── */
+/* ── 상단 바: 사이드바 오른쪽, 높이 64 ── */
 .st-key-pacs_top {
   position:fixed !important; z-index:2; left:calc(@WIDTH@ * var(--u)); right:0; top:0;
   width:auto !important; height:calc(@HEIGHT@ * var(--u)); background:#fff; border-bottom:1px solid #e5e5e5;
@@ -353,7 +348,7 @@ _TOP_STYLE = """
 .st-key-pacs_top_logout button:hover { background-color:#f2f2f2 !important; }
 .st-key-pacs_top_logout button p { font-size:0 !important; }
 
-/* ── 로그아웃 확인창: 440 폭, 안쪽 여백 28, 줄 간격 20. 뒤는 흐리게 덮고 누르면 닫힘 ── */
+/* ── 로그아웃 확인창 440 폭 (바깥을 누르면 닫힘) ── */
 .st-key-pacs_top_modal_backdrop {
   position:fixed !important; inset:0; z-index:40; width:100vw !important; height:100vh !important;
   background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
@@ -405,6 +400,7 @@ _TOP_CSS = (
 )
 
 
+# 보이는 메뉴 조합마다 한 번만 만든다
 @lru_cache(maxsize=None)
 def _css(screens: tuple[str, ...]) -> str:
     return _BASE_CSS.replace("@MENU_RULES@", _menu_rules(screens))
@@ -416,7 +412,7 @@ _MARKDOWN_SYMBOLS = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$=&^])")
 
 
 def _text(key: str, body: str) -> None:
-    """글자 한 덩어리. 글꼴·색·위치는 key 이름으로 위의 CSS가 정한다(사용자 이름도 서식 없이 그대로)."""
+    """글자 한 칸. 모양은 key의 CSS가 정하고, Markdown 기호는 그대로 보이게 한다."""
     with st.container(key=key):
         st.markdown(_MARKDOWN_SYMBOLS.sub(r"\\\1", body))
 
@@ -440,12 +436,12 @@ def _on_logout() -> None:
 
 @st.fragment(run_every=1)
 def _render_clock() -> None:
-    """상단 시계 (1초마다 이 부분만 다시 그린다)."""
+    """상단 시계 (1초마다 이 부분만 갱신)."""
     _text("pacs_top_clock", f"{datetime.now(_KST):%Y. %m. %d. %H:%M:%S}")
 
 
 def _render_top(user: LayoutUser, page: str) -> None:
-    """상단 바: 경로, 시계, 사용자 역할·이름, 로그아웃 버튼."""
+    """상단 바: 경로, 시계, 역할·이름, 로그아웃 버튼."""
     st.html(_TOP_CSS)
     with st.container(key="pacs_top"):
         _text("pacs_top_crumb_home", CRUMB_HOME)
@@ -461,6 +457,7 @@ def _render_top(user: LayoutUser, page: str) -> None:
 
 
 def _render_logout_confirm() -> None:
+    """로그아웃 확인창. 확인하면 render가 LOGOUT을 돌려준다."""
     title, lines, confirm_label = LOGOUT_TEXTS
     with st.container(key="pacs_top_confirm"):
         st.button("확인창 닫기", key="pacs_top_modal_backdrop", on_click=_close_logout)
@@ -480,10 +477,8 @@ def render(
 ) -> str | None:
     """사이드바와 (user가 있으면) 상단 바를 그린다.
 
-    active: 지금 화면 이름 (메뉴를 밝게 표시)
-    screens: 보여줄 화면 이름 (보통 allowed_screens(uid)). 없으면 모든 메뉴
-    page: 상단 바 경로에 쓸 화면 이름 (없으면 메뉴 이름, 예: "검사 수정")
-    돌려주는 값: 누른 메뉴의 화면 이름, 로그아웃을 확인했으면 LOGOUT, 아니면 None
+    active: 지금 화면 / screens: 보여줄 화면 (없으면 전체) / page: 상단 바 화면 이름 (예: "검사 수정")
+    반환: 누른 메뉴의 화면 이름, 로그아웃 확인이면 LOGOUT, 아니면 None
     """
     allowed = {screen for screen, _label in MENUS} if screens is None else set(screens)
     visible = [(screen, label) for screen, label in MENUS if screen in allowed]
@@ -503,7 +498,7 @@ def render(
         with st.container(key="pacs_nav_server"):
             _text("pacs_nav_server_title", SERVER_TITLE)
             _text("pacs_nav_server_sub", SERVER_SUB)
-        _text("pacs_nav_version", VERSION_LABEL)  # 띄어쓰기는 CSS(white-space:pre)로 그대로 보입니다.
+        _text("pacs_nav_version", VERSION_LABEL)
     if user is not None:
         _render_top(user, page or dict(MENUS).get(active or "", ""))
 
