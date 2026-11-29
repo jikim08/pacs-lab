@@ -42,12 +42,13 @@ MENUS = (
 
 
 def _can_register(uid: str) -> bool:
-    """등록 담당자인지 (access_policy.require_case_registration이 PermissionError를 내지 않으면 True)."""
+    """등록 담당자인지 (access_policy.require_case_registration이 권한 오류를 내지 않으면 True)."""
+    from src.exception import PermissionDeniedError
     from src.services.access_policy import require_case_registration
 
     try:
         require_case_registration(uid)
-    except PermissionError:
+    except (PermissionError, PermissionDeniedError):
         return False
     return True
 

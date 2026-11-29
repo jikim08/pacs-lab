@@ -173,7 +173,7 @@ def can_assign(uid: str) -> bool:
     """
     try:
         access_policy.require_case_assignment(uid)
-    except PermissionError:
+    except (PermissionError, PermissionDeniedError):  # 권한 함수는 둘 중 하나로 거절한다
         return False
     return True
 
