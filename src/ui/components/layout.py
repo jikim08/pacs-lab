@@ -79,6 +79,7 @@ WIDTH = 204  # 사이드바 폭 (Figma px)
 
 _CLICKED_KEY = "_pacs_nav_clicked"  # 누른 메뉴 또는 LOGOUT
 _CONFIRM_KEY = "_pacs_top_confirm"  # 로그아웃 확인창
+_NOTICE_KEY = "_pacs_top_notice"  # 띄울 알림 (화면 이름, 문구)
 
 
 # ── 아이콘 (Figma SVG) ───────────────────────────────────────────────────────
@@ -379,6 +380,11 @@ def _css(screens: tuple[str, ...]) -> str:
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
 
+def notify(message: str, screen: str | None = None) -> None:
+    """알림(toast)을 띄운다. screen을 주면 그 화면이 열릴 때 띄운다 (예: 등록 후 검사 목록에서 "등록했습니다")."""
+    st.session_state[_NOTICE_KEY] = (screen, message)
+
+
 def _on_click(screen: str) -> None:
     st.session_state[_CLICKED_KEY] = screen
 
@@ -442,6 +448,10 @@ def render(
     active: 지금 화면 / screens: 보여줄 화면 (없으면 전체) / page: 상단 바 화면 이름 (예: "검사 수정")
     반환: 누른 메뉴의 화면 이름, 로그아웃 확인이면 LOGOUT, 아니면 None
     """
+    notice = st.session_state.get(_NOTICE_KEY)
+    if notice and notice[0] in (None, active):
+        st.session_state.pop(_NOTICE_KEY)
+        st.toast(notice[1])
     allowed = {screen for screen, _label in MENUS} if screens is None else set(screens)
     visible = [(screen, label) for screen, label in MENUS if screen in allowed]
     st.html(_css(tuple(screen for screen, _label in visible)))

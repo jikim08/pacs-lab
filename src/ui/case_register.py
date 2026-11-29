@@ -6,27 +6,21 @@
 화면 흐름:
 1. "+ DICOM 불러오기"로 .dcm 파일을 한 번에 여러 개 추가합니다.
 2. 파일마다 DICOM 정보를 읽어 표에 표시하고, 첫 번째로 확인된 영상의 환자 정보·검사 장비를 위 칸에 채웁니다.
-   다른 환자의 영상은 "환자 불일치"로 표시하며, 표의 × 버튼으로 뺄 수 있습니다.
-3. 검사명을 직접 입력하면 "검사 등록" 버튼이 켜지고, 누르면 등록할 내용(CaseDraft)을 이벤트로 돌려줍니다.
-수정 모드(start_edit 후): 기존 검사 값이 채워진 같은 화면에서 검사명·영상을 고치고 "수정 저장"을 누릅니다.
+   다른 환자의 영상은 "환자 불일치", 저장할 수 없는 영상은 "형식 미지원"으로 표시하며, × 버튼으로 뺄 수 있습니다.
+3. 검사명을 입력하고 "검사 등록"을 누르면 저장합니다.
+   - 검사: services.case.create_case (검사일은 DICOM StudyDate)
+   - 영상: services.image.upload_original_image (파일마다)
+   저장되면 화면을 비우고 검사 목록으로 이동(EVENT_NAVIGATE)하며, 결과는 다음 화면에 알림으로 띄웁니다.
+수정 모드(start_edit 후): 기존 검사 값이 채워진 같은 화면에서 검사명·영상을 고치고 "수정 저장"을 누르면
+EVENT_UPDATE(draft.case_id 포함)를 돌려줍니다(저장은 app.py가 처리).
 
-DICOM 사용 여부는 팀에서 아직 결정하지 않았습니다. DICOM 정보 읽기는 pydicom 라이브러리가 설치되어 있을 때만
-동작하고, 없으면 파일을 "확인 대기"로 표시합니다(requirements.txt에 pydicom 추가 필요).
-실제 저장(케이스 생성·파일 저장)은 아직 연결하지 않았고, app.py가 EVENT_SUBMIT 이벤트를 받아 처리합니다.
-케이스 생성은 ``services.case.create_case(**event.draft.case_create_args())``로 이어 붙이면 됩니다
-(DICOM 환자번호와 Firestore 환자 연결, 파일 저장·검사일 저장은 팀 결정 후 연결).
-
-app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``RegisterEvent``로 화면 이동·등록을 처리합니다.
-왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.layout.render``로 그립니다.
+app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``RegisterEvent``로 화면 이동·수정 저장을 처리합니다.
 current_user는 ``components.user.current_user_from_profile(session.get_current_user())``로 만듭니다.
-- ``start_edit(edit_target_from_case(case, files))``: 검사 목록의 수정 확인 후 호출. 기존 검사 정보가 채워진
-  수정 화면(제목 "검사 수정", 버튼 "수정 저장")이 되고, 수정 저장을 누르면 EVENT_UPDATE(draft.case_id 포함)를 돌려줍니다.
-- ``reset_state()``: 등록을 마친 뒤(저장 성공 후)와 다른 화면으로 이동할 때 호출. 입력한 검사명과 불러온 파일을 모두 지웁니다.
-  취소 버튼은 화면이 직접 지웁니다. 다른 화면으로 갈 때 지우지 않으면 Streamlit이 화면에 없는 입력칸 값만 지워서
-  불러온 파일만 남은 상태가 됩니다.
-- 상단 바와 로그아웃은 공통 레이아웃(components.layout)이 맡습니다. 수정 중이면 app.py가
+- ``start_edit(edit_target_from_case(case, files))``: 검사 목록의 수정 확인 후 호출.
+- ``reset_state()``: 다른 화면으로 이동할 때 호출. 입력한 검사명과 불러온 파일을 모두 지웁니다.
+  다른 화면으로 갈 때 지우지 않으면 Streamlit이 화면에 없는 입력칸 값만 지워서 불러온 파일만 남은 상태가 됩니다.
+- 사이드바·상단 바·로그아웃은 components.layout이 맡습니다. 수정 중이면 app.py가
   ``layout.render(..., page="검사 수정")``으로 상단 바 경로 이름을 바꿉니다(``is_editing()``).
-단독 실행하면 샘플 등록 담당자로 미리 볼 수 있고, 주소 끝에 ``?role=REVIEWER``처럼 역할을 붙이면 그 역할로 봅니다.
 """
 
 from __future__ import annotations
@@ -41,8 +35,10 @@ from datetime import date, datetime
 import streamlit as st
 
 from src.config import MAX_IMAGE_SIZE_MB
+from src.exception import AppError
+from src.ui.components import exam_list, layout
 from src.ui.components.layout import SCREEN_CASE_LIST
-from src.ui.components.user import ROLE_LABELS, ROLE_REGISTRAR, CurrentUser, current_user_from_profile
+from src.ui.components.user import ROLE_REGISTRAR, CurrentUser
 from src.ui.components.widgets import KST, STROKE
 from src.ui.components.widgets import clean as _clean
 from src.ui.components.widgets import css_icon as _css_icon
@@ -64,7 +60,7 @@ FILE_OK = "확인 완료"
 FILE_MISMATCH = "환자 불일치"  # 기준 환자(첫 확인 영상, 수정 화면이면 기존 검사의 환자)와 환자번호가 다름
 FILE_FAILED = "읽기 실패"  # DICOM 파일이 아니거나 손상됨
 FILE_TOO_LARGE = "크기 초과"
-FILE_PENDING = "확인 대기"  # DICOM을 읽을 라이브러리(pydicom)가 아직 없음
+FILE_UNSUPPORTED = "형식 미지원"  # 헤더는 읽혔지만 저장할 수 없는 영상 (여러 장·컬러·압축 등)
 FILE_SAVED = "등록됨"  # 수정 화면: 이미 저장되어 있는 영상
 
 # 제목 오른쪽 상태 배지 문구
@@ -78,7 +74,6 @@ BADGE_EDIT_READY = "수정 준비 완료"  # 수정 화면: 수정 저장 버튼
 # ── 화면 이동·등록 이벤트 (render가 돌려주는 RegisterEvent.kind / target 값) ─────────
 EVENT_NAVIGATE = "navigate"  # 취소 버튼: 다른 화면으로 이동 (target 포함)
 
-EVENT_SUBMIT = "submit_case"  # 검사 등록 버튼 (draft 포함)
 EVENT_UPDATE = "update_case"  # 수정 화면의 수정 저장 버튼 (draft.case_id에 수정할 검사)
 TARGET_CASE_LIST = SCREEN_CASE_LIST  # 검사 목록 화면 (취소 버튼). 사이드바의 화면 이름과 같은 값
 
@@ -90,7 +85,9 @@ MSG_FILES_TO_CHECK = "확인되지 않은 영상을 목록에서 빼 주세요."
 MSG_NEED_PATIENT = "영상에서 환자 정보(이름·환자번호·성별·나이)와 검사 장비를 모두 읽지 못했습니다."
 MSG_NEED_EXAM_NAME = "검사명을 입력하세요."
 MSG_DUPLICATE_FILE = "이미 추가한 파일은 제외했습니다: {names}"
-MSG_PENDING_READER = "DICOM 정보를 읽는 기능이 아직 준비되지 않았습니다."
+MSG_REGISTERED = "검사를 등록했습니다."
+MSG_UPLOAD_PARTIAL = "검사는 등록했지만 영상 {count}개를 저장하지 못했습니다: {names}"
+MSG_REGISTER_FAILED = "검사를 등록하지 못했습니다."
 MSG_NO_CHANGES = "바뀐 내용이 없습니다. 검사명이나 영상을 수정해 주세요."
 
 # ── 세션 상태 키 (모두 _STATE_PREFIX로 시작, reset_state가 한꺼번에 지움) ──────────
@@ -147,7 +144,7 @@ class EditTarget:
 class CaseDraft:
     """검사 등록·수정 저장 버튼을 눌렀을 때 저장할 내용(수정이면 case_id가 들어 있음).
 
-    팀 백엔드 services.case.create_case 인자와의 짝은 case_create_args()에 모아 두었습니다.
+    services.case.create_case 인자는 case_create_args()로 만듭니다.
     """
 
     patient_name: str
@@ -156,7 +153,7 @@ class CaseDraft:
     patient_age: int
     exam_name: str  # create_case의 exam_info(검사 부가 정보)
     modality: str  # create_case의 exam_type(검사 종류)
-    exam_date: date | None  # DICOM 검사일. create_case에 아직 exam_at 인자가 없어 저장되지 않습니다.
+    exam_date: date | None  # DICOM 검사일 (create_case의 exam_at)
     files: tuple[DicomFile, ...]
     department_id: str = ""  # 등록 담당자의 소속 진료과(users 문서의 department_id). 비어 있으면 create_case가 거절합니다.
     created_by: str = ""  # 등록 담당자 UID(로그인 사용자). 수정이면 수정한 사람
@@ -168,14 +165,15 @@ class CaseDraft:
         """새로 저장해야 하는 영상(이번에 불러온 영상). 이미 저장된 영상(FILE_SAVED)은 빠집니다."""
         return tuple(item for item in self.files if item.status == FILE_OK)
 
-    def case_create_args(self) -> dict[str, str]:
-        """services.case.create_case(**args)에 그대로 넘길 인자를 만듭니다(케이스 문서만, 파일 저장은 별도)."""
+    def case_create_args(self) -> dict[str, object]:
+        """services.case.create_case(**args)에 그대로 넘길 인자 (검사 문서만, 영상 저장은 따로)."""
         return {
             "patient_id": self.patient_id,
             "department_id": self.department_id,
             "exam_type": self.modality,
             "exam_info": self.exam_name,
             "created_by": self.created_by,
+            "exam_at": self.exam_date,
         }
 
 
@@ -183,9 +181,9 @@ class CaseDraft:
 class RegisterEvent:
     """사용자가 화면을 이동하거나 등록하려 할 때 render가 돌려주는 값."""
 
-    kind: str  # EVENT_NAVIGATE(취소 버튼) | EVENT_SUBMIT | EVENT_UPDATE
+    kind: str  # EVENT_NAVIGATE(취소 버튼·등록 완료) | EVENT_UPDATE(수정 저장)
     target: str | None = None  # EVENT_NAVIGATE일 때: TARGET_CASE_LIST
-    draft: CaseDraft | None = None  # EVENT_SUBMIT·EVENT_UPDATE일 때
+    draft: CaseDraft | None = None  # EVENT_UPDATE일 때
 
 
 @dataclass(frozen=True)
@@ -206,18 +204,26 @@ _SEX_LABELS = {"M": "남", "F": "여"}
 
 
 def read_dicom(file_name: str, data: bytes, file_id: int = 0) -> DicomFile:
-    """DICOM 파일의 정보(환자·검사 장비·검사일·시리즈·영상 수)를 읽습니다. 영상 픽셀은 읽지 않습니다."""
+    """DICOM 파일의 정보(환자·검사 장비·검사일·시리즈·영상 수)를 읽고, 저장할 수 있는 영상인지 확인합니다.
+
+    저장 가능 여부는 영상 저장(services.image)이 쓰는 processing.image_io.decode_image로 미리 확인합니다.
+    """
+    import pydicom
+
+    from src.processing.image_io import decode_image
+
     if len(data) > MAX_DICOM_FILE_MB * 1024 * 1024:
         return DicomFile(file_id, file_name, data, FILE_TOO_LARGE)
-    try:
-        import pydicom  # 팀에서 DICOM 사용을 확정하면 requirements.txt에 추가합니다.
-    except ImportError:
-        return DicomFile(file_id, file_name, data, FILE_PENDING)
     try:
         ds = pydicom.dcmread(io.BytesIO(data), stop_before_pixels=True)
     except Exception:
         _logger.info("DICOM 파일을 읽지 못했습니다: %s", file_name, exc_info=True)
         return DicomFile(file_id, file_name, data, FILE_FAILED)
+    try:
+        decode_image(data)
+    except AppError:
+        _logger.info("저장할 수 없는 DICOM 영상입니다: %s", file_name, exc_info=True)
+        return DicomFile(file_id, file_name, data, FILE_UNSUPPORTED)
 
     study_date = _dicom_date(ds.get("StudyDate"))
     series = _clean(ds.get("SeriesDescription"))
@@ -776,7 +782,6 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 }
 [class*="st-key-pacs_reg_cstatus_ok_"] { background:#edf3fc; color:#3266c3; }
 [class*="st-key-pacs_reg_cstatus_bad_"] { background:#fdeeee; color:#c43c3c; }
-[class*="st-key-pacs_reg_cstatus_wait_"] { background:#f4f6f9; color:#626c79; }
 [class*="st-key-pacs_reg_cstatus_saved_"] { background:#f2f2f2; color:#444; }
 /* 줄 오른쪽 끝 삭제(×) 버튼: 28×28 */
 [class*="st-key-pacs_reg_remove_"] {
@@ -894,6 +899,7 @@ def _on_cancel() -> None:
 
 
 def _on_submit(exam_key: str) -> None:
+    """검사 등록: 저장하고 검사 목록으로 이동. 수정 저장: EVENT_UPDATE를 app.py로 보냄."""
     files = _files()
     exam_name = str(st.session_state.get(exam_key) or "")
     # 버튼이 눌린 시점의 값으로 한 번 더 확인합니다(화면 표시 후 값이 바뀌었을 수 있음).
@@ -901,7 +907,45 @@ def _on_submit(exam_key: str) -> None:
     edit = _editing()
     if user is None or not summarize(user, files, exam_name, edit).can_submit:
         return
-    _emit(EVENT_UPDATE if edit else EVENT_SUBMIT, draft=build_draft(user, files, exam_name, edit))
+    draft = build_draft(user, files, exam_name, edit)
+    if edit:
+        _emit(EVENT_UPDATE, draft=draft)
+        return
+    try:
+        failed = register_case(user, draft)
+    except (AppError, PermissionError) as error:
+        st.session_state[_NOTICE_KEY] = str(error) or MSG_REGISTER_FAILED  # 화면은 그대로 두고 다시 시도
+        return
+    except Exception:
+        _logger.exception("검사 등록 실패")
+        st.session_state[_NOTICE_KEY] = MSG_REGISTER_FAILED
+        return
+    exam_list.refresh_exams()
+    reset_state()
+    message = MSG_UPLOAD_PARTIAL.format(count=len(failed), names=", ".join(failed)) if failed else MSG_REGISTERED
+    layout.notify(message, TARGET_CASE_LIST)  # 검사 목록이 열릴 때 띄움
+    _emit(EVENT_NAVIGATE, TARGET_CASE_LIST)
+
+
+def register_case(user: CurrentUser, draft: CaseDraft) -> list[str]:
+    """검사를 만들고 영상을 저장합니다. 저장하지 못한 영상의 파일 이름 목록을 돌려줍니다.
+
+    - 검사: services.case.create_case (권한·환자·진료과 확인). 실패하면 그 오류를 그대로 냅니다.
+    - 영상: services.image.upload_original_image (파일마다). 검사를 되돌리는 함수가 없으므로
+      영상 저장이 실패해도 검사는 남기고 실패한 파일만 알려 줍니다.
+    """
+    from src.services.case import create_case
+    from src.services.image import upload_original_image
+
+    case_id = create_case(**draft.case_create_args())
+    failed = []
+    for item in draft.files:
+        try:
+            upload_original_image(user.uid, case_id, item.file_name, item.data)
+        except Exception:
+            _logger.exception("영상 저장 실패: %s", item.file_name)
+            failed.append(item.file_name)
+    return failed
 
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
@@ -966,8 +1010,6 @@ def _status_kind(status: str) -> str:
         return "ok"
     if status == FILE_SAVED:
         return "saved"
-    if status == FILE_PENDING:
-        return "wait"
     return "bad"
 
 
@@ -984,7 +1026,6 @@ def _render_file_row(item: DicomFile, can_edit: bool) -> None:
         with st.container(key=f"pacs_reg_remove_{n}"):
             st.button(
                 f"{item.file_name} 빼기", key=f"pacs_reg_drop_{n}", disabled=not can_edit,
-                help=MSG_PENDING_READER if item.status == FILE_PENDING else None,
                 on_click=_remove_file, args=(n,),
             )
 
@@ -1046,7 +1087,7 @@ def _render_footer(user: CurrentUser, summary: FormSummary, exam_key: str, editi
 
 
 def render(user: CurrentUser) -> RegisterEvent | None:
-    """검사 등록(또는 수정) 화면을 그립니다. 화면 이동·등록·수정 저장 버튼이 눌리면 RegisterEvent를 돌려줍니다."""
+    """검사 등록(또는 수정) 화면을 그립니다. 화면 이동·수정 저장이면 RegisterEvent를 돌려줍니다."""
     st.html(_STYLE)
 
     notice = st.session_state.pop(_NOTICE_KEY, None)
@@ -1067,30 +1108,3 @@ def render(user: CurrentUser) -> RegisterEvent | None:
             _render_footer(user, summary, exam_key, editing)
 
     return st.session_state.pop(_EVENT_KEY, None)
-
-
-# ── 단독 실행 미리보기 ───────────────────────────────────────────────────────
-
-def _preview_user() -> CurrentUser:
-    """미리보기 사용자. 주소 끝에 ?role=REVIEWER처럼 붙이면 그 역할로 봅니다(없거나 잘못된 값이면 등록 담당자)."""
-    role = _clean(st.query_params.get("role")).upper()
-    if role not in ROLE_LABELS:
-        role = ROLE_REGISTRAR
-    return current_user_from_profile({"uid": f"preview-{role.lower()}", "role": role, "name": "김의사"})
-
-
-if __name__ == "__main__":
-    # 단독 실행 시 샘플 사용자로 화면을 미리 봅니다. 화면 이동·저장은 app.py에서 처리할 예정이라 안내만 띄웁니다.
-    st.set_page_config(page_title="PACS 검사 등록", layout="wide")
-    # 왼쪽 사이드바는 app.py가 그리는 공통 부품이라, 미리보기에서도 같은 부품으로 그립니다(메뉴 이동은 안내만).
-    from src.ui.components import layout
-
-    if layout.render(layout.SCREEN_CASE_REGISTER) is not None:
-        st.toast("다른 화면 이동은 app.py 연결 후 동작합니다.")
-    event = render(_preview_user())
-    if event is not None and event.kind in (EVENT_SUBMIT, EVENT_UPDATE) and event.draft is not None:
-        draft = event.draft
-        action = "수정할" if event.kind == EVENT_UPDATE else "등록할"
-        st.toast(f"{action} 내용: {draft.patient_name} · {draft.exam_name} · 영상 {len(draft.files)}개 (저장은 아직 연결 전)")
-    elif event is not None:
-        st.toast("검사 목록 화면 이동은 app.py 연결 후 동작합니다.")
