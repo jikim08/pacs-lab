@@ -1,32 +1,35 @@
-"""PACS 공통 왼쪽 사이드바(WORKSPACE 메뉴).
+"""PACS 공통 화면 틀: 왼쪽 사이드바(WORKSPACE 메뉴) + 상단 바 + 로그아웃 확인창.
 
-검사 목록·검사 등록·검토 배정·영상 뷰어 화면이 같이 쓰는 왼쪽 메뉴입니다. 화면마다 따로 그리지 않고,
-app.py(로컬에서는 test_app.py)가 화면을 그리기 전에 한 번 ``render(active, screens)``를 호출합니다.
+화면마다 따로 그리지 않고 app.py가 화면 본문을 그리기 전에 한 번 render를 호출한다.
+화면(검사 목록·등록·배정·영상 뷰어)은 본문만 그리고, 왼쪽 204·위쪽 64 자리는 비워 둔다.
 
-    screens = sidebar.allowed_screens(user.uid)   # 권한에 맞는 메뉴만
-    if current_screen not in screens:             # 권한 없는 화면은 열지 않습니다.
+    screens = layout.allowed_screens(user.uid)        # 권한에 맞는 화면만
+    if current_screen not in screens:                 # 권한 없는 화면은 열지 않는다
         current_screen = screens[0]
-    target = sidebar.render(active=current_screen, screens=screens)
-    if target is not None:          # 다른 메뉴를 눌렀을 때만 화면 이름이 옵니다.
+    target = layout.render(current_screen, screens, user=user)
+    if target == layout.LOGOUT:
+        ...로그아웃 처리 (session.logout())
+    elif target is not None:                          # 다른 메뉴를 누름
         ...떠나는 화면 정리(reset_state 등) 후 current_screen = target, st.rerun()
 
-배치: 화면 왼쪽에 고정(position: fixed)된 204 × 화면 높이 막대입니다(Figma 1440×960 기준, 크기는 화면 높이에 비례).
-- 검사 목록·등록·배정 화면은 원래 왼쪽 204 자리를 비워 두고 그리므로 그대로 맞습니다.
-- 일반 Streamlit 배치를 쓰는 화면(영상 뷰어 등)은 본문이 사이드바 폭만큼 오른쪽에서 시작하도록 여백을 둡니다.
-- 화면 가운데 창(확인창·배정 창 등)이 열리면 사이드바도 함께 흐리게 덮입니다. 화면 쪽 규칙: 흐린 덮개 버튼의 key는
-  ``pacs_..._backdrop``으로 짓고, 달력처럼 투명한 덮개는 ``pacs_..._cal_backdrop``으로 짓습니다(흐려지지 않음).
+- 권한별 메뉴: 화면별 열람 조건은 _screen_rules 한곳에 둔다. 권한 판단 자체는 services(access_policy)가 한다.
+- 메뉴는 보이는 순서대로 배치하므로 빠진 메뉴 자리가 비지 않는다.
+- 화면 가운데 창이 열리면 사이드바와 상단 바도 흐리게 덮인다. 화면 쪽 규칙: 흐린 덮개 버튼의 key는
+  pacs_..._backdrop, 달력처럼 투명한 덮개는 pacs_..._cal_backdrop으로 짓는다.
 """
 
 from __future__ import annotations
 
 import base64
+import re
 from collections.abc import Callable, Iterable
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from typing import Protocol
 
 import streamlit as st
 
 # ── 화면 이름 (render의 active 인자와 반환값) ─────────────────────────────────
-# 검사 목록·등록·배정 화면의 TARGET_* 값도 이 이름을 그대로 씁니다.
 
 SCREEN_CASE_LIST = "case_list"
 SCREEN_CASE_REGISTER = "case_register"
@@ -57,6 +60,33 @@ def allowed_screens(uid: str) -> list[str]:
     return [screen for screen, _label in MENUS if screen not in rules or rules[screen](uid)]
 
 
+LOGOUT = "logout"  # render가 돌려주는 로그아웃 신호 (로그아웃 확인창에서 확인)
+
+# ── 상단 바 ─────────────────────────────────────────────────────────────────
+
+ROLE_LABELS = {"REGISTRAR": "등록 담당자", "REVIEWER": "검토 담당자", "ADMIN": "업무 담당자"}
+USER_NAME_FALLBACK = "사용자"  # 이름이 없을 때
+CRUMB_HOME = "워크스페이스"
+LOGOUT_TEXTS = (
+    "로그아웃하시겠습니까?",
+    ("저장하지 않은 변경 사항은 사라질 수 있습니다.", "로그아웃하면 로그인 화면으로 이동합니다."),
+    "로그아웃",
+)
+_KST = timezone(timedelta(hours=9), "KST")
+
+
+class LayoutUser(Protocol):
+    """상단 바에 필요한 사용자 정보 (case_list.CurrentUser 등)."""
+
+    role: str
+    name: str
+
+
+def role_label(user: LayoutUser) -> str:
+    """상단 바에 표시할 역할 이름 (예: 등록 담당자)."""
+    return ROLE_LABELS.get(user.role, user.role)
+
+
 BRAND_NAME = "PACS"
 BRAND_SUB = "의료영상 관리 시스템"
 WORKSPACE_LABEL = "WORKSPACE"
@@ -66,7 +96,8 @@ VERSION_LABEL = "PACS  /  v1.1"
 
 WIDTH = 204  # 사이드바 폭(Figma 기준 px). 실제 폭은 WIDTH × 화면 높이 / 960
 
-_CLICKED_KEY = "_pacs_nav_clicked"  # 누른 메뉴의 화면 이름(다음 render가 돌려주고 지움)
+_CLICKED_KEY = "_pacs_nav_clicked"  # 누른 메뉴의 화면 이름 또는 LOGOUT (다음 render가 돌려주고 지움)
+_CONFIRM_KEY = "_pacs_top_confirm"  # 로그아웃 확인창 열림
 
 
 # ── 아이콘 (Figma에서 받은 SVG) ──────────────────────────────────────────────
@@ -139,6 +170,13 @@ _ICON_SHIELD = _svg(18, 18, (
 ))
 
 
+_ICON_CHEVRON_RIGHT = _svg(16, 16, f'<path d="M6 4L10 8L6 12" stroke-width="1.6" {_STROKE} stroke="#999999"/>')
+_ICON_LOGOUT = _svg(16, 16, (
+    '<path d="M7.5 2.5H2.5V13.5H7.5M7.5 8H13.5M10.5 11L13.5 8L10.5 5" stroke-width="1.6" stroke="#555555"/>'
+))
+_ICON_CLOSE = _svg(20, 20, f'<path d="M5 5L15 15M15 5L5 15" stroke-width="1.41667" {_STROKE} stroke="#626262"/>')
+
+
 def _menu_icon(screen: str, on: bool) -> str:
     return _css_icon(_svg(20, 20, _MENU_ICONS[screen].replace("@C@", _ON_COLOR if on else _OFF_COLOR)))
 
@@ -177,8 +215,8 @@ _STYLE = """
   content:''; position:absolute; left:calc(20 * var(--u)); top:calc(111 * var(--u));
   width:calc(164 * var(--u)); height:1px; background:#363636;
 }
-/* 화면 가운데 창이 열리면(흐린 덮개 *_backdrop) 사이드바도 같이 흐리게 덮고 누를 수 없게 합니다. */
-.stApp:has([class*="st-key-pacs_"][class*="_backdrop"]:not([class*="_cal_backdrop"])) .st-key-pacs_nav::after {
+/* 화면 가운데 창이 열리면(흐린 덮개 *_backdrop) 사이드바·상단 바도 같이 흐리게 덮고 누를 수 없게 합니다. */
+.stApp:has([class*="st-key-pacs_"][class*="_backdrop"]:not([class*="_cal_backdrop"])) :is(.st-key-pacs_nav, .st-key-pacs_top)::after {
   content:''; position:absolute; inset:0; z-index:10;
   background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
 }
@@ -262,6 +300,110 @@ def _menu_rules(screens: tuple[str, ...]) -> str:
 
 _BASE_CSS = _STYLE.replace("@WIDTH@", str(WIDTH)).replace("@ICON_SHIELD@", _css_icon(_ICON_SHIELD))
 
+HEADER_HEIGHT = 64  # 상단 바 높이(Figma 기준 px)
+
+_TOP_STYLE = """
+<style>
+/* 일반 배치 화면(영상 뷰어 등)의 본문이 상단 바 뒤에 가려지지 않게 합니다. */
+.stMainBlockContainer { padding-top:calc(@HEIGHT@ * 100vh / 960 + 1rem) !important; }
+
+:is(.st-key-pacs_top, .st-key-pacs_top_confirm) { --u:calc(100vh / 960); font-family:'Noto Sans KR', sans-serif; color:#222; }
+:is(.st-key-pacs_top, .st-key-pacs_top_confirm) * { box-sizing:border-box; }
+:is(.st-key-pacs_top, .st-key-pacs_top_confirm) :is([data-testid="stVerticalBlock"], [data-testid="stHorizontalBlock"]) { gap:0 !important; }
+:is(.st-key-pacs_top, .st-key-pacs_top_confirm) [data-testid="stElementContainer"] { margin:0 !important; }
+:is(.st-key-pacs_top, .st-key-pacs_top_confirm) :is([data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], [data-testid="stMarkdownContainer"] p) {
+  margin:0 !important; padding:0 !important; font-family:inherit; font-size:inherit;
+  font-weight:inherit; line-height:inherit; letter-spacing:normal; color:inherit;
+}
+:is(.st-key-pacs_top, .st-key-pacs_top_confirm) button { font-family:inherit !important; }
+:is(.st-key-pacs_top, .st-key-pacs_top_confirm) :is([data-testid="stButtonShortcut"], kbd) { display:none !important; }
+
+/* ── 상단 바: 사이드바 오른쪽, 높이 64, 고정 ── */
+.st-key-pacs_top {
+  position:fixed !important; z-index:2; left:calc(@WIDTH@ * var(--u)); right:0; top:0;
+  width:auto !important; height:calc(@HEIGHT@ * var(--u)); background:#fff; border-bottom:1px solid #e5e5e5;
+}
+.st-key-pacs_top_crumb_home, .st-key-pacs_top_crumb_page, .st-key-pacs_top_user, .st-key-pacs_top_clock, .st-key-pacs_top_logout {
+  position:absolute !important; width:auto !important; white-space:nowrap;
+}
+.st-key-pacs_top_crumb_home { left:calc(32 * var(--u)); top:calc(23 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#777; }
+.st-key-pacs_top_crumb_page { left:calc(143 * var(--u)); top:calc(23 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222; }
+.st-key-pacs_top_crumb_page::before {
+  content:''; position:absolute; left:calc(-27 * var(--u)); top:calc(1 * var(--u));
+  width:calc(16 * var(--u)); height:calc(16 * var(--u)); background:@ICON_CHEVRON_RIGHT@ center / contain no-repeat;
+}
+.st-key-pacs_top_user { left:calc(100% - 242 * var(--u)); top:calc(15 * var(--u)); overflow:visible; }
+.st-key-pacs_top_user::before {
+  content:''; position:absolute; left:calc(-36 * var(--u)); top:calc(6 * var(--u)); width:1px; height:calc(22 * var(--u)); background:#e5e5e5;
+}
+.st-key-pacs_top_user_role { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#777; }
+.st-key-pacs_top_user_name { margin-top:calc(-1 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222; }
+.st-key-pacs_top_user_role, .st-key-pacs_top_user_name { max-width:calc(160 * var(--u)); }
+:is(.st-key-pacs_top_user_role, .st-key-pacs_top_user_name) p { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.st-key-pacs_top_clock {
+  right:calc(303 * var(--u)); top:calc(23 * var(--u)); text-align:right;
+  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#666; font-variant-numeric:tabular-nums;
+}
+.st-key-pacs_top_logout { right:calc(31 * var(--u)); top:calc(18 * var(--u)); width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)); }
+.st-key-pacs_top_logout button {
+  width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)) !important; min-height:0 !important; padding:0 !important;
+  border:0 !important; border-radius:calc(4 * var(--u)) !important; box-shadow:none !important; cursor:pointer;
+  background:transparent @ICON_LOGOUT@ center / calc(16 * var(--u)) no-repeat !important;
+}
+.st-key-pacs_top_logout button:hover { background-color:#f2f2f2 !important; }
+.st-key-pacs_top_logout button p { font-size:0 !important; }
+
+/* ── 로그아웃 확인창: 440 폭, 안쪽 여백 28, 줄 간격 20. 뒤는 흐리게 덮고 누르면 닫힘 ── */
+.st-key-pacs_top_modal_backdrop {
+  position:fixed !important; inset:0; z-index:40; width:100vw !important; height:100vh !important;
+  background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
+}
+.st-key-pacs_top_modal_backdrop * { width:100% !important; height:100% !important; }
+.st-key-pacs_top_modal_backdrop button { opacity:0; cursor:default !important; }
+.st-key-pacs_top_confirm .st-key-pacs_top_modal {
+  position:fixed !important; z-index:41; left:50%; top:50%; transform:translate(-50%, -50%);
+  width:calc(440 * var(--u)) !important; max-width:calc(100vw - 32px) !important;
+  padding:calc(28 * var(--u)) !important; gap:calc(20 * var(--u)) !important;
+  background:#fff; border:1px solid #dedede; border-radius:calc(8 * var(--u));
+  box-shadow:0 calc(8 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.12); line-height:1.5;
+}
+.st-key-pacs_top_modal > div { width:100% !important; }
+.st-key-pacs_top_confirm .st-key-pacs_top_modal_head { flex-wrap:nowrap !important; align-items:center !important; }
+.st-key-pacs_top_modal_head > div:first-child { flex:1 1 auto !important; min-width:0; }
+.st-key-pacs_top_modal_head > div:last-child { flex:0 0 auto !important; }
+.st-key-pacs_top_modal_title { font-size:calc(20 * var(--u)); font-weight:700; color:#252525; }
+.st-key-pacs_top_modal_close, .st-key-pacs_top_modal_close :is([data-testid="stButton"], button) {
+  width:calc(20 * var(--u)) !important; height:calc(20 * var(--u)) !important;
+}
+.st-key-pacs_top_modal_close [data-testid="stButton"] { display:flex !important; line-height:0; }
+.st-key-pacs_top_modal_close button {
+  min-height:0 !important; padding:0 !important; border:0 !important; box-shadow:none !important; cursor:pointer;
+  background:transparent @ICON_CLOSE@ center / calc(20 * var(--u)) no-repeat !important;
+}
+.st-key-pacs_top_modal_close button p { font-size:0 !important; }
+.st-key-pacs_top_modal_body { font-size:calc(13 * var(--u)); color:#626262; }
+.st-key-pacs_top_confirm .st-key-pacs_top_modal_actions { flex-wrap:nowrap !important; justify-content:flex-end !important; gap:calc(8 * var(--u)) !important; }
+.st-key-pacs_top_modal_actions > div { flex:0 0 auto !important; width:auto !important; }
+:is(.st-key-pacs_top_modal_cancel, .st-key-pacs_top_modal_confirm) [data-testid="stButton"] { display:flex !important; }
+:is(.st-key-pacs_top_modal_cancel, .st-key-pacs_top_modal_confirm) button {
+  width:auto !important; height:calc(42 * var(--u)) !important; min-height:0 !important; padding:0 calc(16 * var(--u)) !important;
+  border-radius:calc(5 * var(--u)) !important; box-shadow:none !important; cursor:pointer;
+  font-size:calc(13 * var(--u)) !important; font-weight:500 !important; white-space:nowrap;
+}
+:is(.st-key-pacs_top_modal_cancel, .st-key-pacs_top_modal_confirm) button p { font-size:inherit !important; font-weight:inherit !important; }
+.st-key-pacs_top_modal_cancel button { background:#fff !important; border:1px solid #dedede !important; color:#252525 !important; }
+.st-key-pacs_top_modal_cancel button:hover { background:#f5f5f5 !important; }
+.st-key-pacs_top_modal_confirm button { background:#252525 !important; border:1px solid #252525 !important; color:#fff !important; }
+.st-key-pacs_top_modal_confirm button:hover { background:#3a3a3a !important; }
+</style>
+"""
+_TOP_CSS = (
+    _TOP_STYLE.replace("@WIDTH@", str(WIDTH)).replace("@HEIGHT@", str(HEADER_HEIGHT))
+    .replace("@ICON_CHEVRON_RIGHT@", _css_icon(_ICON_CHEVRON_RIGHT))
+    .replace("@ICON_LOGOUT@", _css_icon(_ICON_LOGOUT))
+    .replace("@ICON_CLOSE@", _css_icon(_ICON_CLOSE))
+)
+
 
 @lru_cache(maxsize=None)
 def _css(screens: tuple[str, ...]) -> str:
@@ -270,22 +412,78 @@ def _css(screens: tuple[str, ...]) -> str:
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
 
+_MARKDOWN_SYMBOLS = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$=&^])")
+
+
 def _text(key: str, body: str) -> None:
-    """글자 한 덩어리. 글꼴·색·위치는 key 이름으로 위의 CSS가 정합니다(고정 문구만 넘기므로 Markdown 처리 없음)."""
+    """글자 한 덩어리. 글꼴·색·위치는 key 이름으로 위의 CSS가 정한다(사용자 이름도 서식 없이 그대로)."""
     with st.container(key=key):
-        st.markdown(body)
+        st.markdown(_MARKDOWN_SYMBOLS.sub(r"\\\1", body))
 
 
 def _on_click(screen: str) -> None:
     st.session_state[_CLICKED_KEY] = screen
 
 
-def render(active: str | None, screens: Iterable[str] | None = None) -> str | None:
-    """왼쪽 사이드바를 그리고, 사용자가 다른 메뉴를 눌렀으면 그 화면 이름(SCREEN_*)을 돌려줍니다.
+def _ask_logout() -> None:
+    st.session_state[_CONFIRM_KEY] = True
 
-    active: 지금 보여 주는 화면 이름. 그 메뉴를 밝게 표시하고, 눌러도 아무 일도 하지 않습니다.
-    screens: 보여줄 화면 이름(보통 allowed_screens(uid)). 없으면 모든 메뉴를 그립니다.
-    돌려준 값으로 화면을 바꾸는 일(떠나는 화면 정리 포함)은 호출한 쪽(app.py)이 합니다.
+
+def _close_logout() -> None:
+    st.session_state.pop(_CONFIRM_KEY, None)
+
+
+def _on_logout() -> None:
+    _close_logout()
+    st.session_state[_CLICKED_KEY] = LOGOUT
+
+
+@st.fragment(run_every=1)
+def _render_clock() -> None:
+    """상단 시계 (1초마다 이 부분만 다시 그린다)."""
+    _text("pacs_top_clock", f"{datetime.now(_KST):%Y. %m. %d. %H:%M:%S}")
+
+
+def _render_top(user: LayoutUser, page: str) -> None:
+    """상단 바: 경로, 시계, 사용자 역할·이름, 로그아웃 버튼."""
+    st.html(_TOP_CSS)
+    with st.container(key="pacs_top"):
+        _text("pacs_top_crumb_home", CRUMB_HOME)
+        _text("pacs_top_crumb_page", page)
+        with st.container(key="pacs_top_user"):
+            _text("pacs_top_user_role", role_label(user))
+            _text("pacs_top_user_name", user.name or USER_NAME_FALLBACK)
+        _render_clock()
+        with st.container(key="pacs_top_logout"):
+            st.button("로그아웃", key="pacs_top_logout_button", on_click=_ask_logout)
+    if st.session_state.get(_CONFIRM_KEY):
+        _render_logout_confirm()
+
+
+def _render_logout_confirm() -> None:
+    title, lines, confirm_label = LOGOUT_TEXTS
+    with st.container(key="pacs_top_confirm"):
+        st.button("확인창 닫기", key="pacs_top_modal_backdrop", on_click=_close_logout)
+        with st.container(key="pacs_top_modal"):
+            with st.container(key="pacs_top_modal_head", horizontal=True):
+                _text("pacs_top_modal_title", title)
+                st.button("확인창 닫기", key="pacs_top_modal_close", on_click=_close_logout)
+            _text("pacs_top_modal_body", "\n".join(lines).replace("\n", "  \n"))
+            with st.container(key="pacs_top_modal_actions", horizontal=True):
+                st.button("취소", key="pacs_top_modal_cancel", on_click=_close_logout)
+                st.button(confirm_label, key="pacs_top_modal_confirm", on_click=_on_logout)
+
+
+def render(
+    active: str | None, screens: Iterable[str] | None = None, *,
+    user: LayoutUser | None = None, page: str | None = None,
+) -> str | None:
+    """사이드바와 (user가 있으면) 상단 바를 그린다.
+
+    active: 지금 화면 이름 (메뉴를 밝게 표시)
+    screens: 보여줄 화면 이름 (보통 allowed_screens(uid)). 없으면 모든 메뉴
+    page: 상단 바 경로에 쓸 화면 이름 (없으면 메뉴 이름, 예: "검사 수정")
+    돌려주는 값: 누른 메뉴의 화면 이름, 로그아웃을 확인했으면 LOGOUT, 아니면 None
     """
     allowed = {screen for screen, _label in MENUS} if screens is None else set(screens)
     visible = [(screen, label) for screen, label in MENUS if screen in allowed]
@@ -306,6 +504,10 @@ def render(active: str | None, screens: Iterable[str] | None = None) -> str | No
             _text("pacs_nav_server_title", SERVER_TITLE)
             _text("pacs_nav_server_sub", SERVER_SUB)
         _text("pacs_nav_version", VERSION_LABEL)  # 띄어쓰기는 CSS(white-space:pre)로 그대로 보입니다.
+    if user is not None:
+        _render_top(user, page or dict(MENUS).get(active or "", ""))
 
     clicked = st.session_state.pop(_CLICKED_KEY, None)
+    if clicked == LOGOUT:
+        return LOGOUT
     return clicked if clicked in allowed and clicked != active else None

@@ -5,8 +5,7 @@
 저장: services.review.assign_reviewer. 이력 저장만 실패하면 세션에 남겼다가
       다음 배정 때 services.review.save_pending_history로 다시 저장한다.
 
-app.py는 render(current_user)를 호출하고, 반환된 ReviewAssignEvent로 로그아웃을 처리한다.
-왼쪽 사이드바는 app.py가 components.sidebar.render로 그린다.
+app.py는 render(current_user)를 호출한다. 사이드바·상단 바·로그아웃은 components.layout이 맡는다.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import logging
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 
 import streamlit as st
 
@@ -23,17 +22,14 @@ from src.exception import AppError, ConflictError
 from src.ui import case_list as _list
 from src.ui.case_list import (
     CALENDAR_PRESETS,
-    EVENT_LOGOUT,
     KST,
     STATUS_ASSIGNED,
     STATUS_DONE,
     STATUS_REVIEWING,
     STATUS_UNASSIGNED,
-    USER_NAME_FALLBACK,
     WEEKDAY_LABELS,
     CurrentUser,
     ExamRecord,
-    role_label,
 )
 
 _logger = logging.getLogger(__name__)
@@ -77,9 +73,6 @@ FAIL_SAME_REVIEWER = ("이미 배정된 담당 검토자입니다.", "검토자�
 FAIL_CASE_CHANGED = ("검사 상태가 바뀌었습니다.", "목록을 새로 불러왔습니다. 다시 확인해주세요.")
 FAIL_SAVE = ("배정을 저장하지 못했습니다.", "잠시 후 다시 시도해주세요.")
 
-# 로그아웃 확인창 문구 (검사 목록과 같음)
-LOGOUT_TEXTS = _list.CONFIRM_TEXTS["logout"]
-
 # ── 세션 상태 키 (_STATE_PREFIX로 시작하는 키는 reset_state가 지움) ──────────────
 
 _STATE_PREFIX = "_pacs_asg_"
@@ -95,8 +88,6 @@ _PICK_KEY = "_pacs_asg_pick"  # 고른 검토자 UID
 _RESULT_KEY = "_pacs_asg_result"  # 결과 안내 창
 # 저장하지 못한 배정 이력 (reset_state가 지우지 않도록 다른 접두어)
 _PENDING_HISTORY_KEY = "_pacs_assign_pending_history"
-_CONFIRM_KEY = "_pacs_asg_confirm"  # 로그아웃 확인창
-_EVENT_KEY = "_pacs_asg_event"
 _CAL_OPEN_KEY = "_pacs_asg_cal_open"
 _CAL_DRAFT_KEY = "_pacs_asg_cal_draft"
 _CAL_MONTH_KEY = "_pacs_asg_cal_month"
@@ -146,13 +137,6 @@ class AssignResult:
     ok: bool
     reassign: bool
     lines: tuple[str, str]  # (안내, 보조 문구)
-
-
-@dataclass(frozen=True)
-class ReviewAssignEvent:
-    """render가 돌려주는 이벤트 (로그아웃)."""
-
-    kind: str  # EVENT_LOGOUT
 
 
 # ── 데이터 불러오기 ──────────────────────────────────────────────────────────
@@ -313,13 +297,11 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_asg_stage button:focus-visible { outline:2px solid #555 !important; outline-offset:2px; }
 
 /* 절대 좌표로 배치하는 블록 */
-.st-key-pacs_asg_header, .st-key-pacs_asg_main,
-.st-key-pacs_asg_clock, .st-key-pacs_asg_logout, .st-key-pacs_asg_title,
+.st-key-pacs_asg_main, .st-key-pacs_asg_title,
 .st-key-pacs_asg_stats, .st-key-pacs_asg_filters, .st-key-pacs_asg_table, .st-key-pacs_asg_load {
   position:absolute !important;
 }
 /* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
-.st-key-pacs_asg_crumb_home, .st-key-pacs_asg_crumb_page, .st-key-pacs_asg_user,
 [class*="st-key-pacs_asg_stat_label_"], [class*="st-key-pacs_asg_stat_value_"], [class*="st-key-pacs_asg_stat_note_"],
 [class*="st-key-pacs_asg_th_"], [class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"],
 [class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_cexam_"], [class*="st-key-pacs_asg_ctime_"],
@@ -335,42 +317,6 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   :is([data-testid="stElementContainer"], [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], p) {
   width:100% !important; max-width:100%; overflow:hidden; text-overflow:ellipsis;
 }
-
-/* ── 상단 바 (64 높이) ── */
-.st-key-pacs_asg_header {
-  left:calc(204 * var(--u)); right:0; top:0; height:calc(64 * var(--u));
-  width:auto !important; background:#fff; border-bottom:1px solid #e5e5e5;
-}
-.st-key-pacs_asg_crumb_home {
-  left:calc(32 * var(--u)); top:calc(23 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#777;
-}
-.st-key-pacs_asg_crumb_page {
-  left:calc(143 * var(--u)); top:calc(23 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222;
-}
-.st-key-pacs_asg_crumb_page::before {
-  content:''; position:absolute; left:calc(-27 * var(--u)); top:calc(1 * var(--u));
-  width:calc(16 * var(--u)); height:calc(16 * var(--u)); background:@ICON_CHEVRON_RIGHT@ center / contain no-repeat;
-}
-.st-key-pacs_asg_user { left:calc(100% - 242 * var(--u)); top:calc(15 * var(--u)); overflow:visible; }
-.st-key-pacs_asg_user::before {
-  content:''; position:absolute; left:calc(-36 * var(--u)); top:calc(6 * var(--u)); width:1px; height:calc(22 * var(--u)); background:#e5e5e5;
-}
-.st-key-pacs_asg_user_role { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#777; }
-.st-key-pacs_asg_user_name { margin-top:calc(-1 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222; }
-.st-key-pacs_asg_user_role, .st-key-pacs_asg_user_name { max-width:calc(160 * var(--u)); }
-.st-key-pacs_asg_user_role p, .st-key-pacs_asg_user_name p { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.st-key-pacs_asg_clock {
-  right:calc(303 * var(--u)); top:calc(23 * var(--u)); width:auto !important; text-align:right; white-space:nowrap;
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#666; font-variant-numeric:tabular-nums;
-}
-.st-key-pacs_asg_logout { right:calc(31 * var(--u)); top:calc(18 * var(--u)); width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)); }
-.st-key-pacs_asg_logout button {
-  width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)) !important; min-height:0 !important; padding:0 !important;
-  border:0 !important; border-radius:calc(4 * var(--u)) !important; box-shadow:none !important;
-  background:transparent @ICON_LOGOUT@ center / calc(16 * var(--u)) no-repeat !important;
-}
-.st-key-pacs_asg_logout button:hover { background-color:#f2f2f2 !important; }
-.st-key-pacs_asg_logout button p { font-size:0 !important; }
 
 /* ── 본문 (상단 바 아래, 사이드바 오른쪽) ── */
 .st-key-pacs_asg_main { left:calc(204 * var(--u)); right:0; top:calc(64 * var(--u)); bottom:0; width:auto !important; }
@@ -670,14 +616,6 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_asg_load_note_title { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:700; color:#333; }
 .st-key-pacs_asg_load_note_body { font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#737373; }
 
-/* ── 화면 가운데 창(로그아웃 확인): 뒤는 뿌옇게 덮고, 누르면 닫힘 ── */
-.st-key-pacs_asg_modal_backdrop {
-  position:fixed !important; inset:0; z-index:40; width:100vw !important; height:100vh !important;
-  background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
-}
-.st-key-pacs_asg_modal_backdrop * { width:100% !important; height:100% !important; }
-.st-key-pacs_asg_modal_backdrop button { opacity:0; cursor:default !important; }
-
 /* ── 배정 창(Figma "검사 배정(재배정)"): 640 폭, 안쪽 여백 24·28, 줄 간격 20 ── */
 :is(.st-key-pacs_asg_dlg_backdrop, .st-key-pacs_asg_res_backdrop) {
   position:fixed !important; inset:0; width:100vw !important; height:100vh !important;
@@ -800,49 +738,15 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_asg_res_detail { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#737373; }
 .st-key-pacs_asg_res_ok button { height:calc(38 * var(--u)) !important; padding:0 calc(16 * var(--u)) !important; }
 
-/* 로그아웃 확인창(검사 목록 화면과 같음): 440 폭, 안쪽 여백 28, 줄 간격 20 */
-.st-key-pacs_asg_stage .st-key-pacs_asg_modal_logout {
-  position:fixed !important; z-index:41; left:50%; top:50%; transform:translate(-50%, -50%);
-  width:calc(440 * var(--u)) !important; max-width:calc(100vw - 32px) !important;
-  padding:calc(28 * var(--u)) !important; gap:calc(20 * var(--u)) !important;
-  background:#fff; border:1px solid #dedede; border-radius:calc(8 * var(--u));
-  box-shadow:0 calc(8 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.12); line-height:1.5;
+/* 가운데 창은 상단 바 아래 영역의 가운데에 두고, 상단 바에 가려지지 않게 높이를 제한한다 */
+.st-key-pacs_asg_stage :is(.st-key-pacs_asg_dlg, .st-key-pacs_asg_res_done, .st-key-pacs_asg_res_fail) {
+  top:calc(50% + 32 * var(--u)) !important; max-height:calc(100vh - 64 * var(--u) - 32px) !important; overflow-y:auto;
 }
-.st-key-pacs_asg_modal_logout > div { width:100% !important; }
-.st-key-pacs_asg_stage .st-key-pacs_asg_modal_head { flex-wrap:nowrap !important; align-items:center !important; }
-.st-key-pacs_asg_modal_head > div:first-child { flex:1 1 auto !important; min-width:0; }
-.st-key-pacs_asg_modal_title { font-size:calc(20 * var(--u)); font-weight:700; color:#252525; }
-.st-key-pacs_asg_modal_head > div:last-child { flex:0 0 auto !important; }
-.st-key-pacs_asg_modal_close, .st-key-pacs_asg_modal_close :is([data-testid="stButton"], button) {
-  width:calc(20 * var(--u)) !important; height:calc(20 * var(--u)) !important;
-}
-.st-key-pacs_asg_modal_close [data-testid="stButton"] { display:flex !important; line-height:0; }
-.st-key-pacs_asg_modal_close button {
-  min-height:0 !important; padding:0 !important; border:0 !important; box-shadow:none !important; cursor:pointer;
-  background:transparent @ICON_CLOSE@ center / calc(20 * var(--u)) no-repeat !important;
-}
-.st-key-pacs_asg_modal_close button p { font-size:0 !important; }
-.st-key-pacs_asg_modal_body { font-size:calc(13 * var(--u)); color:#626262; }
-.st-key-pacs_asg_stage .st-key-pacs_asg_modal_actions { flex-wrap:nowrap !important; justify-content:flex-end !important; gap:calc(8 * var(--u)) !important; }
-.st-key-pacs_asg_modal_actions > div { flex:0 0 auto !important; width:auto !important; }
-:is(.st-key-pacs_asg_modal_cancel, .st-key-pacs_asg_modal_confirm) [data-testid="stButton"] { display:flex !important; }
-:is(.st-key-pacs_asg_modal_cancel, .st-key-pacs_asg_modal_confirm) button {
-  width:auto !important; height:calc(42 * var(--u)) !important; min-height:0 !important; padding:0 calc(16 * var(--u)) !important;
-  border-radius:calc(5 * var(--u)) !important; box-shadow:none !important; cursor:pointer;
-  font-size:calc(13 * var(--u)) !important; font-weight:500 !important; white-space:nowrap;
-}
-:is(.st-key-pacs_asg_modal_cancel, .st-key-pacs_asg_modal_confirm) button p { font-size:inherit !important; font-weight:inherit !important; }
-.st-key-pacs_asg_modal_cancel button { background:#fff !important; border:1px solid #dedede !important; color:#252525 !important; }
-.st-key-pacs_asg_modal_cancel button:hover { background:#f5f5f5 !important; }
-.st-key-pacs_asg_modal_confirm button { background:#252525 !important; border:1px solid #252525 !important; color:#fff !important; }
-.st-key-pacs_asg_modal_confirm button:hover { background:#3a3a3a !important; }
 </style>
 """
 
 _STYLE = (
-    _STYLE.replace("@ICON_CHEVRON_RIGHT@", _list._css_icon(_list._ICON_CHEVRON_RIGHT))
-    .replace("@ICON_LOGOUT@", _list._css_icon(_list._ICON_LOGOUT))
-    .replace("@ICON_SEARCH_FIELD@", _list._css_icon(_list._ICON_SEARCH_FIELD))
+    _STYLE.replace("@ICON_SEARCH_FIELD@", _list._css_icon(_list._ICON_SEARCH_FIELD))
     .replace("@ICON_CALENDAR@", _list._css_icon(_list._ICON_CALENDAR))
     .replace("@ICON_SEARCH_BUTTON@", _list._css_icon(_list._ICON_SEARCH_BUTTON))
     .replace("@ICON_CLOSE@", _list._css_icon(_list._ICON_CLOSE))
@@ -852,10 +756,6 @@ _STYLE = (
 
 
 # ── 이벤트 처리 (버튼 콜백) ──────────────────────────────────────────────────
-
-def _emit(kind: str) -> None:
-    st.session_state[_EVENT_KEY] = ReviewAssignEvent(kind=kind)
-
 
 def _current_tab() -> str:
     tab = st.session_state.get(_TAB_KEY)
@@ -968,20 +868,6 @@ def _fail_assign(reassign: bool, lines: tuple[str, str]) -> None:
     _show_result(False, reassign, lines)
 
 
-def _ask_logout() -> None:
-    _cal_close()
-    st.session_state[_CONFIRM_KEY] = True
-
-
-def _close_confirm() -> None:
-    st.session_state.pop(_CONFIRM_KEY, None)
-
-
-def _on_confirm_logout() -> None:
-    _close_confirm()
-    _emit(EVENT_LOGOUT)
-
-
 def _pending_dates() -> tuple[date, date]:
     """검색 전 등록일 칸의 기간 (없으면 적용된 기간)."""
     dates = st.session_state.get(_DATES_KEY)
@@ -1058,24 +944,6 @@ def _cal_apply() -> None:
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
 
 _text = _list._text
-
-
-@st.fragment(run_every=1)
-def _render_clock() -> None:
-    """상단 시계 (1초마다 갱신)."""
-    _text("pacs_asg_clock", f"{datetime.now(KST):%Y. %m. %d. %H:%M:%S}")
-
-
-def _render_header(user: CurrentUser) -> None:
-    with st.container(key="pacs_asg_header"):
-        _text("pacs_asg_crumb_home", "워크스페이스")
-        _text("pacs_asg_crumb_page", "검토 배정")
-        with st.container(key="pacs_asg_user"):
-            _text("pacs_asg_user_role", role_label(user))
-            _text("pacs_asg_user_name", user.name or USER_NAME_FALLBACK)
-        _render_clock()
-        with st.container(key="pacs_asg_logout"):
-            st.button("로그아웃", key="pacs_asg_logout_button", on_click=_ask_logout)
 
 
 def _render_title() -> None:
@@ -1305,28 +1173,15 @@ def _render_result(result: AssignResult) -> None:
             st.button("확인", key="pacs_asg_res_ok", on_click=_close_result)
 
 
-def _render_logout_confirm() -> None:
-    title, lines, confirm_label = LOGOUT_TEXTS
-    st.button("확인창 닫기", key="pacs_asg_modal_backdrop", on_click=_close_confirm)
-    with st.container(key="pacs_asg_modal_logout"):
-        with st.container(key="pacs_asg_modal_head", horizontal=True):
-            _text("pacs_asg_modal_title", title)
-            st.button("확인창 닫기", key="pacs_asg_modal_close", on_click=_close_confirm)
-        _text("pacs_asg_modal_body", "\n".join(lines))
-        with st.container(key="pacs_asg_modal_actions", horizontal=True):
-            st.button("취소", key="pacs_asg_modal_cancel", on_click=_close_confirm)
-            st.button(confirm_label, key="pacs_asg_modal_confirm", on_click=_on_confirm_logout)
-
-
-def render(user: CurrentUser) -> ReviewAssignEvent | None:
-    """검토 배정 화면을 그린다. 로그아웃하면 ReviewAssignEvent를 돌려준다."""
+def render(user: CurrentUser) -> None:
+    """검토 배정 화면 본문을 그린다."""
     from src.services.review import can_assign
 
     # 메뉴를 숨겨도 직접 들어온 경우를 막는다 (저장할 때는 서비스가 다시 확인)
     if not can_assign(user.uid):
         reset_state()
         st.error(MSG_NEED_ADMIN)
-        return None
+        return
 
     st.html(_STYLE)
     state = st.session_state
@@ -1354,7 +1209,6 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
             target = None
 
     with st.container(key="pacs_asg_stage"):
-        _render_header(user)
         with st.container(key="pacs_asg_main"):
             _render_title()
             _render_stats(exams)
@@ -1366,7 +1220,3 @@ def render(user: CurrentUser) -> ReviewAssignEvent | None:
         result = state.get(_RESULT_KEY)
         if isinstance(result, AssignResult):
             _render_result(result)
-        if state.get(_CONFIRM_KEY):
-            _render_logout_confirm()
-
-    return state.pop(_EVENT_KEY, None)

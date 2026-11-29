@@ -17,14 +17,15 @@ DICOM 사용 여부는 팀에서 아직 결정하지 않았습니다. DICOM 정�
 (DICOM 환자번호와 Firestore 환자 연결, 파일 저장·검사일 저장은 팀 결정 후 연결).
 
 app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``RegisterEvent``로 화면 이동·등록을 처리합니다.
-왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.sidebar.render``로 그립니다.
+왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.layout.render``로 그립니다.
 current_user는 ``case_list.current_user_from_profile(session.get_current_user())``로 만듭니다.
 - ``start_edit(edit_target_from_case(case, files))``: 검사 목록의 수정 확인 후 호출. 기존 검사 정보가 채워진
   수정 화면(제목 "검사 수정", 버튼 "수정 저장")이 되고, 수정 저장을 누르면 EVENT_UPDATE(draft.case_id 포함)를 돌려줍니다.
 - ``reset_state()``: 등록을 마친 뒤(저장 성공 후)와 다른 화면으로 이동할 때 호출. 입력한 검사명과 불러온 파일을 모두 지웁니다.
   취소 버튼은 화면이 직접 지웁니다. 다른 화면으로 갈 때 지우지 않으면 Streamlit이 화면에 없는 입력칸 값만 지워서
   불러온 파일만 남은 상태가 됩니다.
-- 로그아웃(EVENT_LOGOUT)은 팀의 ``session.logout()``으로 처리합니다. 세션 값을 모두 지우므로 reset_state()는 필요 없습니다.
+- 상단 바와 로그아웃은 공통 레이아웃(components.layout)이 맡습니다. 수정 중이면 app.py가
+  ``layout.render(..., page="검사 수정")``으로 상단 바 경로 이름을 바꿉니다(``is_editing()``).
 단독 실행하면 샘플 등록 담당자로 미리 볼 수 있고, 주소 끝에 ``?role=REVIEWER``처럼 역할을 붙이면 그 역할로 봅니다.
 """
 
@@ -41,17 +42,14 @@ from datetime import date, datetime
 import streamlit as st
 
 from src.config import MAX_IMAGE_SIZE_MB
-from src.ui.components.sidebar import SCREEN_CASE_LIST
+from src.ui.components.layout import SCREEN_CASE_LIST
 from src.ui.case_list import (
-    EVENT_LOGOUT,
     EVENT_NAVIGATE,
     KST,
     ROLE_LABELS,
     ROLE_REGISTRAR,
-    USER_NAME_FALLBACK,
     CurrentUser,
     current_user_from_profile,
-    role_label,
 )
 
 _logger = logging.getLogger(__name__)
@@ -80,7 +78,7 @@ BADGE_EDIT = "기존 검사 · 수정 중"  # 수정 화면: 아직 바뀐 내�
 BADGE_EDIT_READY = "수정 준비 완료"  # 수정 화면: 수정 저장 버튼을 누를 수 있음
 
 # ── 화면 이동·등록 이벤트 (render가 돌려주는 RegisterEvent.kind / target 값) ─────────
-# EVENT_NAVIGATE, EVENT_LOGOUT은 검사 목록 화면과 같은 값을 씁니다.
+# EVENT_NAVIGATE는 검사 목록 화면과 같은 값을 씁니다.
 
 EVENT_SUBMIT = "submit_case"  # 검사 등록 버튼 (draft 포함)
 EVENT_UPDATE = "update_case"  # 수정 화면의 수정 저장 버튼 (draft.case_id에 수정할 검사)
@@ -187,7 +185,7 @@ class CaseDraft:
 class RegisterEvent:
     """사용자가 화면을 이동하거나 등록하려 할 때 render가 돌려주는 값."""
 
-    kind: str  # EVENT_NAVIGATE(취소 버튼) | EVENT_LOGOUT | EVENT_SUBMIT | EVENT_UPDATE
+    kind: str  # EVENT_NAVIGATE(취소 버튼) | EVENT_SUBMIT | EVENT_UPDATE
     target: str | None = None  # EVENT_NAVIGATE일 때: TARGET_CASE_LIST
     draft: CaseDraft | None = None  # EVENT_SUBMIT·EVENT_UPDATE일 때
 
@@ -426,10 +424,7 @@ def build_draft(
 
 
 def reset_state() -> None:
-    """이 화면이 세션에 저장한 값(검사명, 불러온 파일 등)을 모두 지웁니다(등록 완료 후·다른 화면으로 이동할 때 호출).
-
-    로그아웃할 때는 session.logout()이 세션 전체를 지우므로 따로 부르지 않아도 됩니다.
-    """
+    """이 화면이 세션에 저장한 값(검사명, 불러온 파일 등)을 모두 지웁니다(등록 완료 후·다른 화면으로 이동할 때 호출)."""
     for key in [k for k in st.session_state.keys() if str(k).startswith(_STATE_PREFIX)]:
         del st.session_state[key]
 
@@ -541,10 +536,6 @@ def _svg(width: float, height: float, body: str) -> str:
 
 
 _STROKE = 'stroke-linecap="round" stroke-linejoin="round"'
-_ICON_CHEVRON_RIGHT = _svg(16, 16, f'<path d="M6 4L10 8L6 12" stroke-width="1.6" {_STROKE} stroke="#999999"/>')
-_ICON_LOGOUT = _svg(16, 16, (
-    '<path d="M7.5 2.5H2.5V13.5H7.5M7.5 8H13.5M10.5 11L13.5 8L10.5 5" stroke-width="1.6" stroke="#555555"/>'
-))
 # 환자 정보 카드의 기본 얼굴(104×104)
 _ICON_AVATAR = _svg(104, 104, (
     '<circle cx="52" cy="52" r="52" fill="#F4F6F9"/>'
@@ -563,7 +554,7 @@ def _css_icon(svg: str) -> str:
 # ── 화면 배치 CSS ────────────────────────────────────────────────────────────
 # 모든 크기는 화면 높이에 비례하는 --u(= 화면 높이 / 960) 단위이고, 좌표는 Figma 레이어 값을 그대로 씁니다.
 # 화면이 디자인(1440)보다 넓으면 카드 너비가 늘어나고, 오른쪽 요소는 오른쪽 끝을 기준으로 붙습니다.
-# 상단 바는 검사 목록 화면과 같은 모양입니다(key 이름만 pacs_reg_로 다름). 왼쪽 사이드바는 components/sidebar.py
+# 상단 바는 검사 목록 화면과 같은 모양입니다(key 이름만 pacs_reg_로 다름). 왼쪽 사이드바는 components/layout.py
 
 _STYLE = """
 <style>
@@ -616,15 +607,13 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 .st-key-pacs_reg_stage button:focus-visible { outline:2px solid #3266c3 !important; outline-offset:2px; }
 
 /* 절대 좌표로 배치하는 블록 */
-.st-key-pacs_reg_header, .st-key-pacs_reg_main,
-.st-key-pacs_reg_clock, .st-key-pacs_reg_logout, .st-key-pacs_reg_title,
+.st-key-pacs_reg_main, .st-key-pacs_reg_title,
 .st-key-pacs_reg_info, .st-key-pacs_reg_dicom, .st-key-pacs_reg_upload, .st-key-pacs_reg_thead,
 .st-key-pacs_reg_rows, .st-key-pacs_reg_empty, .st-key-pacs_reg_cancel, .st-key-pacs_reg_submit,
 [class*="st-key-pacs_reg_field_"] {
   position:absolute !important;
 }
 /* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
-.st-key-pacs_reg_crumb_home, .st-key-pacs_reg_crumb_page, .st-key-pacs_reg_user,
 [class*="st-key-pacs_reg_badge_"], .st-key-pacs_reg_info_title, .st-key-pacs_reg_required, .st-key-pacs_reg_help,
 .st-key-pacs_reg_dicom_title, .st-key-pacs_reg_count, .st-key-pacs_reg_dicom_sub,
 [class*="st-key-pacs_reg_th_"], [class*="st-key-pacs_reg_cfile_"], [class*="st-key-pacs_reg_cseries_"],
@@ -632,46 +621,6 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 [class*="st-key-pacs_reg_cstatus_"] {
   position:absolute !important; width:auto !important; white-space:nowrap;
 }
-
-/* ── 상단 바 (64 높이, 검사 목록 화면과 같음) ── */
-.st-key-pacs_reg_header {
-  left:calc(204 * var(--u)); right:0; top:0; height:calc(64 * var(--u));
-  width:auto !important; background:#fff; border-bottom:1px solid #e5e5e5;
-}
-.st-key-pacs_reg_crumb_home {
-  left:calc(32 * var(--u)); top:calc(23 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#777;
-}
-.st-key-pacs_reg_crumb_page {
-  left:calc(143 * var(--u)); top:calc(23 * var(--u));
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222;
-}
-.st-key-pacs_reg_crumb_page::before {
-  content:''; position:absolute; left:calc(-27 * var(--u)); top:calc(1 * var(--u));
-  width:calc(16 * var(--u)); height:calc(16 * var(--u)); background:@ICON_CHEVRON_RIGHT@ center / contain no-repeat;
-}
-.st-key-pacs_reg_user { left:calc(100% - 242 * var(--u)); top:calc(15 * var(--u)); overflow:visible; }
-.st-key-pacs_reg_user::before {
-  content:''; position:absolute; left:calc(-36 * var(--u)); top:calc(6 * var(--u));
-  width:1px; height:calc(22 * var(--u)); background:#e5e5e5;
-}
-.st-key-pacs_reg_user_role { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#777; }
-.st-key-pacs_reg_user_name {
-  margin-top:calc(-1 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222;
-}
-.st-key-pacs_reg_user_role, .st-key-pacs_reg_user_name { max-width:calc(160 * var(--u)); }
-.st-key-pacs_reg_user_role p, .st-key-pacs_reg_user_name p { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.st-key-pacs_reg_clock {
-  right:calc(303 * var(--u)); top:calc(23 * var(--u)); width:auto !important; text-align:right; white-space:nowrap;
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#666; font-variant-numeric:tabular-nums;
-}
-.st-key-pacs_reg_logout { right:calc(31 * var(--u)); top:calc(18 * var(--u)); width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)); }
-.st-key-pacs_reg_logout button {
-  width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)) !important; min-height:0 !important; padding:0 !important;
-  border:0 !important; border-radius:calc(4 * var(--u)) !important; box-shadow:none !important;
-  background:transparent @ICON_LOGOUT@ center / calc(16 * var(--u)) no-repeat !important;
-}
-.st-key-pacs_reg_logout button:hover { background-color:#f2f2f2 !important; }
-.st-key-pacs_reg_logout button p { font-size:0 !important; }
 
 /* ── 본문 (상단 바 아래, 사이드바 오른쪽. 배경 #f7f8fa) ── */
 .st-key-pacs_reg_main {
@@ -911,9 +860,7 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 """
 
 _STYLE = (
-    _STYLE.replace("@ICON_CHEVRON_RIGHT@", _css_icon(_ICON_CHEVRON_RIGHT))
-    .replace("@ICON_LOGOUT@", _css_icon(_ICON_LOGOUT))
-    .replace("@ICON_AVATAR@", _css_icon(_ICON_AVATAR))
+    _STYLE.replace("@ICON_AVATAR@", _css_icon(_ICON_AVATAR))
     .replace("@ICON_REMOVE@", _css_icon(_ICON_REMOVE))
 )
 
@@ -990,24 +937,6 @@ def _text(key: str, body: object, align: str = "left") -> None:
     """글자 한 덩어리를 표시합니다. 글꼴·색·위치는 key 이름으로 위의 CSS가 정합니다."""
     with st.container(key=key):
         st.markdown("  \n".join(_md(line) for line in str(body).split("\n")), text_alignment=align)
-
-
-@st.fragment(run_every=1)
-def _render_clock() -> None:
-    """상단 바의 실시간 시계. 1초마다 이 부분만 다시 그립니다."""
-    _text("pacs_reg_clock", f"{datetime.now(KST):%Y. %m. %d. %H:%M:%S}")
-
-
-def _render_header(user: CurrentUser, editing: bool = False) -> None:
-    with st.container(key="pacs_reg_header"):
-        _text("pacs_reg_crumb_home", "워크스페이스")
-        _text("pacs_reg_crumb_page", "검사 수정" if editing else "검사 등록")
-        with st.container(key="pacs_reg_user"):
-            _text("pacs_reg_user_role", role_label(user))
-            _text("pacs_reg_user_name", user.name or USER_NAME_FALLBACK)
-        _render_clock()
-        with st.container(key="pacs_reg_logout"):
-            st.button("로그아웃", key="pacs_reg_logout_button", on_click=_emit, args=(EVENT_LOGOUT,))
 
 
 def _render_title(summary: FormSummary, editing: bool = False) -> None:
@@ -1164,7 +1093,6 @@ def render(user: CurrentUser) -> RegisterEvent | None:
     summary = summarize(user, files, exam_name, edit)
 
     with st.container(key="pacs_reg_stage"):
-        _render_header(user, editing)
         with st.container(key="pacs_reg_main"):
             _render_title(summary, editing)
             exam_key = _render_info(user, summary.patient, editing)
@@ -1188,16 +1116,12 @@ if __name__ == "__main__":
     # 단독 실행 시 샘플 사용자로 화면을 미리 봅니다. 화면 이동·저장은 app.py에서 처리할 예정이라 안내만 띄웁니다.
     st.set_page_config(page_title="PACS 검사 등록", layout="wide")
     # 왼쪽 사이드바는 app.py가 그리는 공통 부품이라, 미리보기에서도 같은 부품으로 그립니다(메뉴 이동은 안내만).
-    from src.ui.components import sidebar
+    from src.ui.components import layout
 
-    if sidebar.render(sidebar.SCREEN_CASE_REGISTER) is not None:
+    if layout.render(layout.SCREEN_CASE_REGISTER) is not None:
         st.toast("다른 화면 이동은 app.py 연결 후 동작합니다.")
     event = render(_preview_user())
-    if event is not None and event.kind == EVENT_LOGOUT:
-        reset_state()
-        st.session_state[_NOTICE_KEY] = "입력한 내용을 지웠습니다. 로그인 화면 이동은 app.py 연결 후 동작합니다."
-        st.rerun()
-    elif event is not None and event.kind in (EVENT_SUBMIT, EVENT_UPDATE) and event.draft is not None:
+    if event is not None and event.kind in (EVENT_SUBMIT, EVENT_UPDATE) and event.draft is not None:
         draft = event.draft
         action = "수정할" if event.kind == EVENT_UPDATE else "등록할"
         st.toast(f"{action} 내용: {draft.patient_name} · {draft.exam_name} · 영상 {len(draft.files)}개 (저장은 아직 연결 전)")

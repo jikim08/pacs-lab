@@ -5,7 +5,7 @@
 
 app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``ExamListEvent``로 화면 이동(영상 뷰어, 수정,
 로그아웃)을 처리합니다. 로그아웃·수정 버튼은 화면 가운데 확인창을 거친 뒤에 이벤트를 보냅니다.
-왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.sidebar.render``로 그립니다.
+왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.layout.render``로 그립니다.
 이 화면은 사이드바 자리(왼쪽 204)를 비워 두고 그립니다.
 - EVENT_EDIT(case_id): 검사 등록 화면의 수정 모드로 이동합니다(case_register.start_edit 참고).
 
@@ -20,8 +20,8 @@ app.py에서 함께 쓰는 함수:
 - ``refresh_exams()``: 검사 등록·수정·배정 후 호출. 다음 화면 표시 때 목록을 새로 불러옵니다.
 - ``reset_state()``: 이 화면이 세션에 저장한 검색 조건·선택·목록 캐시만 지웁니다. 이 화면만 처음 상태로 돌리고 싶을 때 씁니다.
 
-로그아웃(EVENT_LOGOUT)은 팀의 ``session.logout()``으로 처리합니다. session.logout()이 세션 값을 모두 지우므로
-(이메일 기억만 유지) 이 화면의 값도 함께 지워지고, reset_state()를 따로 부르지 않아도 됩니다.
+상단 바와 로그아웃은 공통 레이아웃(components.layout)이 맡습니다. 로그아웃 때 session.logout()이 세션 값을
+모두 지우므로 이 화면의 값도 함께 지워집니다.
 """
 
 from __future__ import annotations
@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 import streamlit as st
+
+from src.ui.components.layout import ROLE_LABELS
 
 _logger = logging.getLogger(__name__)
 
@@ -67,12 +69,6 @@ ROLE_REGISTRAR = "REGISTRAR"  # 등록 담당자
 ROLE_REVIEWER = "REVIEWER"  # 검토 담당자
 ROLE_ADMIN = "ADMIN"  # 업무 담당자
 
-# 상단 바에 표시할 역할 이름입니다.
-ROLE_LABELS = {
-    ROLE_REGISTRAR: "등록 담당자",
-    ROLE_REVIEWER: "검토 담당자",
-    ROLE_ADMIN: "업무 담당자",
-}
 
 MODALITY_OPTIONS = ("CT", "MR", "CR", "US")
 ALL = "전체"
@@ -89,9 +85,8 @@ CASE_LIST_LIMIT = 50
 
 EVENT_OPEN_VIEWER = "open_viewer"  # 영상 뷰어 버튼 (case_id 포함)
 EVENT_EDIT = "edit"  # 수정 확인창의 수정 버튼 (case_id 포함)
-EVENT_LOGOUT = "logout"  # 로그아웃 확인창의 로그아웃 버튼
 # 다른 화면으로 이동(target 포함). 이 화면은 보내지 않고, 검사 등록 화면의 취소 버튼이 같은 값을 씁니다.
-# 왼쪽 메뉴 이동은 components.sidebar.render가 돌려주는 화면 이름으로 app.py가 처리합니다.
+# 왼쪽 메뉴 이동은 components.layout.render가 돌려주는 화면 이름으로 app.py가 처리합니다.
 EVENT_NAVIGATE = "navigate"
 
 # ── 안내 문구 (디자인 확정 전 임시 문구) ──────────────────────────────────────────
@@ -101,7 +96,6 @@ MSG_NO_SELECTION = "목록에서 검사를 선택하면 상세 정보가 표시�
 MSG_LOAD_FAILED = "검사 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
 MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."
 MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 달력이 기간을 자동 정렬해서 보통은 나오지 않음(안전장치)
-USER_NAME_FALLBACK = "사용자"  # 사용자 정보에 이름이 없을 때 상단 바에 표시
 
 # ── 세션 상태 키 ─────────────────────────────────────────────────────────────
 # 이 화면이 세션에 저장하는 값은 모두 _STATE_PREFIX로 시작합니다(reset_state가 이 이름으로 한꺼번에 지움).
@@ -118,16 +112,11 @@ _CAL_OPEN_KEY = "_pacs_list_cal_open"
 _CAL_DRAFT_KEY = "_pacs_list_cal_draft"
 _CAL_MONTH_KEY = "_pacs_list_cal_month"
 
-# 화면 가운데 확인창: ("logout", None) 또는 ("edit", case_id)
+# 화면 가운데 확인창: ("edit", case_id)
 _CONFIRM_KEY = "_pacs_list_confirm"
 
-# 확인창 문구(Figma "로그아웃 확인", "검사 목록 · 수정 확인"): 제목, 안내 두 줄, 확인 버튼 글자
+# 확인창 문구(Figma "검사 목록 · 수정 확인"): 제목, 안내 두 줄, 확인 버튼 글자
 CONFIRM_TEXTS = {
-    "logout": (
-        "로그아웃하시겠습니까?",
-        ("저장하지 않은 변경 사항은 사라질 수 있습니다.", "로그아웃하면 로그인 화면으로 이동합니다."),
-        "로그아웃",
-    ),
     "edit": (
         "수정하시겠습니까?",
         ("선택한 환자의 검사 정보를 수정합니다.", "환자와 검사 정보를 확인한 후 진행해 주세요."),
@@ -148,7 +137,7 @@ class CurrentUser:
 
     uid: str
     role: str  # ROLE_REGISTRAR | ROLE_REVIEWER | ROLE_ADMIN (대문자, 로그인 화면에서 확인된 값)
-    name: str  # 비어 있으면 화면에 USER_NAME_FALLBACK을 표시합니다.
+    name: str  # 비어 있으면 상단 바(components.layout)가 기본 이름을 표시합니다.
     department_id: str = ""  # 소속 진료과 ID(users 문서의 department_id). 화면에는 표시하지 않고 검사 등록 저장에 씁니다.
 
 
@@ -185,7 +174,7 @@ class SearchFilter:
 class ExamListEvent:
     """사용자가 다른 화면으로 이동하려 할 때 render가 돌려주는 값."""
 
-    kind: str  # EVENT_OPEN_VIEWER | EVENT_EDIT | EVENT_LOGOUT
+    kind: str  # EVENT_OPEN_VIEWER | EVENT_EDIT
     case_id: str | None = None
 
 
@@ -202,7 +191,7 @@ def current_user_from_profile(profile: Mapping[str, object]) -> CurrentUser:
     받은 값만 정리하고 데이터베이스는 조회하지 않습니다.
     - uid, role: 꼭 필요합니다. 비어 있으면 ValueError를 내므로, app.py는 로그인 화면으로 돌려보내면 됩니다.
     - role: 앞뒤 공백을 지우고 대문자로 맞춥니다.
-    - name: 없으면 빈 칸으로 두고, 화면에는 USER_NAME_FALLBACK을 표시합니다.
+    - name: 없으면 빈 칸으로 두고, 상단 바가 기본 이름을 표시합니다.
     - department_id: 소속 진료과 ID. 없으면(None 포함) 빈 칸입니다.
     """
     uid = _clean(profile.get("uid"))
@@ -217,11 +206,6 @@ def current_user_from_profile(profile: Mapping[str, object]) -> CurrentUser:
     )
 
 
-def role_label(user: CurrentUser) -> str:
-    """상단 바에 표시할 역할 이름(예: 등록 담당자)."""
-    return ROLE_LABELS.get(user.role, user.role)
-
-
 # ── 데이터 불러오기 ──────────────────────────────────────────────────────────
 
 # 단독 실행 미리보기용 사용자(Firestore에 없는 가상 사용자)
@@ -234,7 +218,7 @@ def load_exams(user: CurrentUser) -> list[ExamRecord]:
     1. 케이스 목록: services.case.get_case_list(uid, limit). 안에서 조회 권한(require_case_read)을 검사합니다.
     2. 환자·진료과 정보: repositories.patient.get_patient, repositories.department.get_department.
        같은 환자·진료과는 한 번만 조회합니다.
-    3. 담당자 배정: repositories.case.get_case_assignment. 아직 구현되지 않았으면 배정 정보 없이 표시합니다.
+    3. 담당자 배정: repositories.review.get_case_assignment. 아직 구현되지 않았으면 배정 정보 없이 표시합니다.
 
     목록 조회가 실패하면 오류를 그대로 올려 화면에 불러오기 실패 문구가 나오게 합니다(_get_exams가 처리).
     케이스 한 건의 값이 잘못되어 바꿀 수 없으면 그 건만 빼고 로그를 남깁니다.
@@ -277,7 +261,7 @@ def _lookup_each(
 
 def _load_assignees(case_ids: list[str]) -> dict[str, str | None]:
     """케이스마다 배정된 검토 담당자 UID를 조회합니다. 조회 함수가 아직 구현되지 않았으면 빈 사전을 돌려줍니다."""
-    from src.repositories.case import get_case_assignment
+    from src.repositories.review import get_case_assignment
 
     assignees: dict[str, str | None] = {}
     for case_id in case_ids:
@@ -417,10 +401,7 @@ def refresh_exams() -> None:
 
 
 def reset_state() -> None:
-    """이 화면이 세션에 저장한 값(검색 조건, 선택, 필터 칸, 목록 캐시 등)만 지웁니다.
-
-    로그아웃할 때는 session.logout()이 세션 전체를 지우므로 따로 부르지 않아도 됩니다.
-    """
+    """이 화면이 세션에 저장한 값(검색 조건, 선택, 필터 칸, 목록 캐시 등)만 지웁니다."""
     for key in [k for k in st.session_state.keys() if str(k).startswith(_STATE_PREFIX)]:
         del st.session_state[key]
 
@@ -479,10 +460,6 @@ def _svg(width: float, height: float, body: str) -> str:
 
 
 _STROKE = 'stroke-linecap="round" stroke-linejoin="round"'
-_ICON_CHEVRON_RIGHT = _svg(16, 16, f'<path d="M6 4L10 8L6 12" stroke-width="1.6" {_STROKE} stroke="#999999"/>')
-_ICON_LOGOUT = _svg(16, 16, (
-    '<path d="M7.5 2.5H2.5V13.5H7.5M7.5 8H13.5M10.5 11L13.5 8L10.5 5" stroke-width="1.6" stroke="#555555"/>'
-))
 _ICON_SEARCH_FIELD = _svg(18, 18, (
     f'<path d="M12.75 7.875C12.75 10.5674 10.5674 12.75 7.875 12.75C5.18261 12.75 3 10.5674 3 7.875'
     f'C3 5.18261 5.18261 3 7.875 3C10.5674 3 12.75 5.18261 12.75 7.875Z" stroke-width="1.6" {_STROKE} stroke="#555555"/>'
@@ -575,14 +552,12 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_list_stage [data-testid="stButtonShortcut"], .st-key-pacs_list_stage kbd { display:none !important; }
 
 /* 절대 좌표로 배치하는 블록 */
-.st-key-pacs_list_header, .st-key-pacs_list_main,
-.st-key-pacs_list_clock, .st-key-pacs_list_logout, .st-key-pacs_list_title,
+.st-key-pacs_list_main, .st-key-pacs_list_title,
 .st-key-pacs_list_stats, .st-key-pacs_list_filters, .st-key-pacs_list_count,
 .st-key-pacs_list_table, .st-key-pacs_list_detail, .st-key-pacs_list_edit, .st-key-pacs_list_viewer {
   position:absolute !important;
 }
 /* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
-.st-key-pacs_list_crumb_home, .st-key-pacs_list_crumb_page, .st-key-pacs_list_user,
 [class*="st-key-pacs_list_stat_label_"], [class*="st-key-pacs_list_stat_value_"], [class*="st-key-pacs_list_stat_note_"],
 [class*="st-key-pacs_list_th_"], [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"],
 [class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_cmod_"], [class*="st-key-pacs_list_cexam_"],
@@ -599,47 +574,6 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   :is([data-testid="stElementContainer"], [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], p) {
   width:100% !important; max-width:100%; overflow:hidden; text-overflow:ellipsis;
 }
-
-/* ── 상단 바 (64 높이) ── */
-.st-key-pacs_list_header {
-  left:calc(204 * var(--u)); right:0; top:0; height:calc(64 * var(--u));
-  width:auto !important; background:#fff; border-bottom:1px solid #e5e5e5;
-}
-.st-key-pacs_list_crumb_home {
-  left:calc(32 * var(--u)); top:calc(23 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#777;
-}
-.st-key-pacs_list_crumb_page {
-  left:calc(143 * var(--u)); top:calc(23 * var(--u));
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222;
-}
-.st-key-pacs_list_crumb_page::before {
-  content:''; position:absolute; left:calc(-27 * var(--u)); top:calc(1 * var(--u));
-  width:calc(16 * var(--u)); height:calc(16 * var(--u)); background:@ICON_CHEVRON_RIGHT@ center / contain no-repeat;
-}
-.st-key-pacs_list_user { left:calc(100% - 242 * var(--u)); top:calc(15 * var(--u)); overflow:visible; }
-.st-key-pacs_list_user::before {
-  content:''; position:absolute; left:calc(-36 * var(--u)); top:calc(6 * var(--u));
-  width:1px; height:calc(22 * var(--u)); background:#e5e5e5;
-}
-.st-key-pacs_list_user_role { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#777; }
-.st-key-pacs_list_user_name {
-  margin-top:calc(-1 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222;
-}
-/* 이름이 길어도 로그아웃 버튼을 덮지 않도록 넘치는 부분은 …로 줄입니다. */
-.st-key-pacs_list_user_role, .st-key-pacs_list_user_name { max-width:calc(160 * var(--u)); }
-.st-key-pacs_list_user_role p, .st-key-pacs_list_user_name p { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.st-key-pacs_list_clock {
-  right:calc(303 * var(--u)); top:calc(23 * var(--u)); width:auto !important; text-align:right; white-space:nowrap;
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#666; font-variant-numeric:tabular-nums;
-}
-.st-key-pacs_list_logout { right:calc(31 * var(--u)); top:calc(18 * var(--u)); width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)); }
-.st-key-pacs_list_logout button {
-  width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)) !important; min-height:0 !important; padding:0 !important;
-  border:0 !important; border-radius:calc(4 * var(--u)) !important; box-shadow:none !important;
-  background:transparent @ICON_LOGOUT@ center / calc(16 * var(--u)) no-repeat !important;
-}
-.st-key-pacs_list_logout button:hover { background-color:#f2f2f2 !important; }
-.st-key-pacs_list_logout button p { font-size:0 !important; }
 
 /* ── 본문 (상단 바 아래, 사이드바 오른쪽) ── */
 .st-key-pacs_list_main {
@@ -862,21 +796,22 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   font-weight:700;
 }
 
-/* ── 확인창(로그아웃·수정): 화면 가운데 440 폭, 안쪽 여백 28, 줄 간격 20. 뒤는 뿌옇게 덮고 누르면 닫힘 ── */
+/* ── 수정 확인창: 상단 바 아래 가운데 440 폭, 안쪽 여백 28, 줄 간격 20. 뒤는 뿌옇게 덮고 누르면 닫힘 ── */
 .st-key-pacs_list_modal_backdrop {
   position:fixed !important; inset:0; z-index:40; width:100vw !important; height:100vh !important;
   background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
 }
 .st-key-pacs_list_modal_backdrop * { width:100% !important; height:100% !important; }
 .st-key-pacs_list_modal_backdrop button { opacity:0; cursor:default !important; }
-.st-key-pacs_list_stage [class*="st-key-pacs_list_modal_"]:is(.st-key-pacs_list_modal_logout, .st-key-pacs_list_modal_edit) {
-  position:fixed !important; z-index:41; left:50%; top:50%; transform:translate(-50%, -50%);
+.st-key-pacs_list_stage .st-key-pacs_list_modal_edit {
+  position:fixed !important; z-index:41; left:50%; top:calc(50% + 32 * var(--u)); transform:translate(-50%, -50%);
   width:calc(440 * var(--u)) !important; max-width:calc(100vw - 32px) !important;
+  max-height:calc(100vh - 64 * var(--u) - 32px); overflow-y:auto;
   padding:calc(28 * var(--u)) !important; gap:calc(20 * var(--u)) !important;
   background:#fff; border:1px solid #dedede; border-radius:calc(8 * var(--u));
   box-shadow:0 calc(8 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.12); line-height:1.5;
 }
-:is(.st-key-pacs_list_modal_logout, .st-key-pacs_list_modal_edit) > div { width:100% !important; }
+.st-key-pacs_list_modal_edit > div { width:100% !important; }
 .st-key-pacs_list_stage .st-key-pacs_list_modal_head { flex-wrap:nowrap !important; align-items:center !important; }
 .st-key-pacs_list_modal_head > div:first-child { flex:1 1 auto !important; min-width:0; }
 .st-key-pacs_list_modal_title { font-size:calc(20 * var(--u)); font-weight:700; color:#252525; }
@@ -1090,9 +1025,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 """
 
 _STYLE = (
-    _STYLE.replace("@ICON_CHEVRON_RIGHT@", _css_icon(_ICON_CHEVRON_RIGHT))
-    .replace("@ICON_LOGOUT@", _css_icon(_ICON_LOGOUT))
-    .replace("@ICON_SEARCH_FIELD@", _css_icon(_ICON_SEARCH_FIELD))
+    _STYLE.replace("@ICON_SEARCH_FIELD@", _css_icon(_ICON_SEARCH_FIELD))
     .replace("@ICON_CALENDAR@", _css_icon(_ICON_CALENDAR))
     .replace("@ICON_CHEVRON_DOWN@", _css_icon(_ICON_CHEVRON_DOWN))
     .replace("@ICON_SEARCH_BUTTON@", _css_icon(_ICON_SEARCH_BUTTON))
@@ -1215,7 +1148,7 @@ def _cal_apply() -> None:
 
 
 def _ask_confirm(kind: str, case_id: str | None = None) -> None:
-    """확인창을 띄웁니다(kind: "logout" | "edit"). 열려 있던 달력은 닫습니다."""
+    """확인창을 띄웁니다(kind: "edit"). 열려 있던 달력은 닫습니다."""
     _cal_close()
     st.session_state[_CONFIRM_KEY] = (kind, case_id)
 
@@ -1225,11 +1158,9 @@ def _close_confirm() -> None:
 
 
 def _on_confirm() -> None:
-    """확인창의 확인 버튼: 로그아웃이면 EVENT_LOGOUT, 수정이면 EVENT_EDIT(case_id)을 app.py로 보냅니다."""
+    """확인창의 확인 버튼: 수정이면 EVENT_EDIT(case_id)을 app.py로 보냅니다."""
     kind, case_id = st.session_state.pop(_CONFIRM_KEY, (None, None))
-    if kind == "logout":
-        _emit(EVENT_LOGOUT)
-    elif kind == "edit" and case_id:
+    if kind == "edit" and case_id:
         _emit(EVENT_EDIT, case_id)
 
 
@@ -1280,25 +1211,6 @@ def _badge_kind(status: str) -> str:
 def _patient_meta(exam: ExamRecord) -> str:
     age = f"{exam.patient_age}세" if exam.patient_age is not None else "-"
     return f"{exam.patient_sex or '-'} · {age}"
-
-
-@st.fragment(run_every=1)
-def _render_clock() -> None:
-    """상단 바의 실시간 시계. 1초마다 이 부분만 다시 그립니다."""
-    _text("pacs_list_clock", f"{datetime.now(KST):%Y. %m. %d. %H:%M:%S}")
-
-
-def _render_header(user: CurrentUser) -> None:
-    with st.container(key="pacs_list_header"):
-        _text("pacs_list_crumb_home", "워크스페이스")
-        _text("pacs_list_crumb_page", "검사 목록")
-        with st.container(key="pacs_list_user"):
-            _text("pacs_list_user_role", role_label(user))
-            _text("pacs_list_user_name", user.name or USER_NAME_FALLBACK)
-        _render_clock()
-        with st.container(key="pacs_list_logout"):
-            # 바로 로그아웃하지 않고 확인창을 띄웁니다(확인창의 로그아웃 버튼이 EVENT_LOGOUT을 보냄).
-            st.button("로그아웃", key="pacs_list_logout_button", on_click=_ask_confirm, args=("logout",))
 
 
 def _render_title() -> None:
@@ -1547,7 +1459,6 @@ def render(user: CurrentUser) -> ExamListEvent | None:
     selected = next((e for e in rows if e.case_id == selected_id), None)
 
     with st.container(key="pacs_list_stage"):
-        _render_header(user)
         with st.container(key="pacs_list_main"):
             _render_title()
             _render_stats(exams)
@@ -1574,17 +1485,12 @@ if __name__ == "__main__":
     # 단독 실행 시 샘플 사용자로 화면을 미리 봅니다. 화면 이동은 app.py에서 처리할 예정이라 안내만 띄웁니다.
     st.set_page_config(page_title="PACS 검사 목록", layout="wide")
     # 왼쪽 사이드바는 app.py가 그리는 공통 부품이라, 미리보기에서도 같은 부품으로 그립니다(메뉴 이동은 안내만).
-    from src.ui.components import sidebar
+    from src.ui.components import layout
 
-    if sidebar.render(sidebar.SCREEN_CASE_LIST) is not None:
+    if layout.render(layout.SCREEN_CASE_LIST) is not None:
         st.toast("다른 화면 이동은 app.py 연결 후 동작합니다.")
     event = render(_preview_user())
-    if event is not None and event.kind == EVENT_LOGOUT:
-        # 로그아웃 동작 미리보기: 이 화면의 세션 값을 지우고 처음 상태로 다시 그립니다.
-        reset_state()
-        st.session_state[_NOTICE_KEY] = "검색 조건과 선택을 초기화했습니다. 로그인 화면 이동은 app.py 연결 후 동작합니다."
-        st.rerun()
-    elif event is not None:
+    if event is not None:
         preview_messages = {
             EVENT_EDIT: "수정 화면(검사 등록 수정 모드) 이동은 app.py 연결 후 동작합니다.",
             EVENT_OPEN_VIEWER: "영상 뷰어 화면은 준비 중입니다.",
