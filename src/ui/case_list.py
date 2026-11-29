@@ -9,10 +9,6 @@ app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``ExamListEv
 이 화면은 사이드바 자리(왼쪽 204)를 비워 두고 그립니다.
 - EVENT_EDIT(case_id): 검사 등록 화면의 수정 모드로 이동합니다(case_register.start_edit 참고).
 
-단독 실행하면 샘플 사용자로 화면을 미리 볼 수 있고, 주소 끝에 ``?role=REVIEWER``처럼 역할을 붙이면
-그 역할로 볼 수 있습니다(REGISTRAR / REVIEWER / ADMIN). 샘플 사용자는 Firestore에 없어서
-단독 실행에서는 목록 조회가 거절되어 "불러오지 못했습니다" 문구가 표시됩니다.
-
 app.py에서 함께 쓰는 함수:
 - ``current_user_from_profile(profile)``: ``session.get_current_user()``가 돌려준 사용자 정보(dict)를 ``render``에 넘길
   CurrentUser로 바꿉니다. 화면을 그릴 때마다 session.get_current_user()로 다시 확인한 값을 넘기면
@@ -37,8 +33,6 @@ from datetime import date, datetime, timedelta, timezone
 
 import streamlit as st
 
-from src.ui.components.layout import ROLE_LABELS
-
 _logger = logging.getLogger(__name__)
 
 # 한국 시간(UTC+9). 서버 시간이 UTC여도 화면에는 한국 시간을 표시합니다. 한국은 서머타임이 없습니다.
@@ -46,28 +40,19 @@ KST = timezone(timedelta(hours=9), "KST")
 
 # ── 업무 규칙 ────────────────────────────────────────────────────────────────
 
-# 화면에 보여주는 검사 상태 4가지입니다(검토 흐름 순서).
+# 검사 상태 4가지. DB(cases.status)에 저장된 값 그대로이며 models.py의 CaseStatus와 같은 글자다.
 STATUS_UNASSIGNED = "미배정"  # 등록됐지만 업무 담당자가 아직 검토 담당자를 배정하지 않음
 STATUS_ASSIGNED = "배정 완료"  # 검토 담당자가 배정됐지만 아직 검토를 시작하지 않음
 STATUS_REVIEWING = "검토 중"  # 검토 담당자가 "검토 시작"을 누름. 저장만 하고 나가도 검토 완료 전까지 유지
 STATUS_DONE = "검토 완료"  # 검토 담당자가 "검토 완료"를 누름
 STATUS_OPTIONS = (STATUS_UNASSIGNED, STATUS_ASSIGNED, STATUS_REVIEWING, STATUS_DONE)
 
-# 백엔드(Firestore cases.status)에 저장되는 상태 값입니다(models.py의 CaseStatus, 팀 확정).
-# _display_status가 위의 화면 상태 4가지로 바꿉니다. "검토 대기"는 담당자 배정 여부로 미배정 / 배정 완료로 나뉩니다.
-# "검토 중"·"검토 완료"는 화면 이름과 글자가 같지만, 화면 이름이 바뀌어도 이 값은 백엔드와 맞춰야 합니다.
-BACKEND_STATUS_WAITING = "검토 대기"
-BACKEND_STATUS_REVIEWING = "검토 중"
-BACKEND_STATUS_DONE = "검토 완료"
-
 # 수정할 수 있는 상태입니다. 미배정 검사만 수정할 수 있고, 검토 담당자가 배정된 뒤
 # (배정 완료·검토 중·검토 완료)에는 수정할 수 없습니다.
 EDITABLE_STATUSES = frozenset({STATUS_UNASSIGNED})
 
-# 사용자 역할입니다. Firestore users 문서의 role 값, models.py의 UserRole과 글자까지 같아야 합니다.
+# 등록 담당자 역할 (Firestore users 문서의 role 값, models.py의 UserRole과 같은 글자)
 ROLE_REGISTRAR = "REGISTRAR"  # 등록 담당자
-ROLE_REVIEWER = "REVIEWER"  # 검토 담당자
-ROLE_ADMIN = "ADMIN"  # 업무 담당자
 
 
 MODALITY_OPTIONS = ("CT", "MR", "CR", "US")
@@ -136,7 +121,7 @@ class CurrentUser:
     """화면에 필요한 로그인 사용자 정보."""
 
     uid: str
-    role: str  # ROLE_REGISTRAR | ROLE_REVIEWER | ROLE_ADMIN (대문자, 로그인 화면에서 확인된 값)
+    role: str  # REGISTRAR | REVIEWER | ADMIN (대문자, 로그인 화면에서 확인된 값)
     name: str  # 비어 있으면 상단 바(components.layout)가 기본 이름을 표시합니다.
     department_id: str = ""  # 소속 진료과 ID(users 문서의 department_id). 화면에는 표시하지 않고 검사 등록 저장에 씁니다.
 
@@ -155,7 +140,7 @@ class ExamRecord:
     exam_name: str  # 검사명(백엔드 exam_info)
     exam_at: datetime | None  # 검사 시각(백엔드 exam_at). 상세 패널의 검사일시에만 표시. 아직 저장되지 않으면 "-"
     registered_at: datetime  # 등록 시각(백엔드 created_at). 목록의 시간 표시·정렬·기간 검색 기준입니다.
-    status: str  # STATUS_OPTIONS 중 하나(화면 상태)
+    status: str  # STATUS_OPTIONS 중 하나
     department: str  # 진료과 이름(departments 문서의 name). 없으면 ""
     created_by: str  # 등록자 UID
     assignee_uid: str | None = None  # 배정된 검토 담당자 UID. 배정 정보가 없으면 None
@@ -208,17 +193,13 @@ def current_user_from_profile(profile: Mapping[str, object]) -> CurrentUser:
 
 # ── 데이터 불러오기 ──────────────────────────────────────────────────────────
 
-# 단독 실행 미리보기용 사용자(Firestore에 없는 가상 사용자)
-_PREVIEW_USER = CurrentUser(uid="preview-registrar", role=ROLE_REGISTRAR, name="김의사")
-
-
 def load_exams(user: CurrentUser) -> list[ExamRecord]:
     """로그인 사용자가 볼 수 있는 검사 목록을 백엔드에서 불러와 화면용 ExamRecord로 바꿉니다.
 
     1. 케이스 목록: services.case.get_case_list(uid, limit). 안에서 조회 권한(require_case_read)을 검사합니다.
     2. 환자·진료과 정보: repositories.patient.get_patient, repositories.department.get_department.
        같은 환자·진료과는 한 번만 조회합니다.
-    3. 담당자 배정: repositories.review.get_case_assignment. 아직 구현되지 않았으면 배정 정보 없이 표시합니다.
+    3. 담당자 배정: repositories.review.get_case_assignment.
 
     목록 조회가 실패하면 오류를 그대로 올려 화면에 불러오기 실패 문구가 나오게 합니다(_get_exams가 처리).
     케이스 한 건의 값이 잘못되어 바꿀 수 없으면 그 건만 빼고 로그를 남깁니다.
@@ -260,19 +241,14 @@ def _lookup_each(
 
 
 def _load_assignees(case_ids: list[str]) -> dict[str, str | None]:
-    """케이스마다 배정된 검토 담당자 UID를 조회합니다. 조회 함수가 아직 구현되지 않았으면 빈 사전을 돌려줍니다."""
+    """케이스마다 배정된 검토 담당자 UID를 조회합니다."""
     from src.repositories.review import get_case_assignment
 
     assignees: dict[str, str | None] = {}
     for case_id in case_ids:
         if not case_id:
             continue
-        try:
-            assignment = get_case_assignment(case_id)
-        except NotImplementedError:
-            _logger.info("담당자 배정 조회가 아직 구현되지 않아 배정 정보 없이 목록을 표시합니다.")
-            return {}
-        assignees[case_id] = _assignee_uid(assignment)
+        assignees[case_id] = _assignee_uid(get_case_assignment(case_id))
     return assignees
 
 
@@ -305,6 +281,9 @@ def _exam_from_case(
     registered_at = _to_datetime(case.get("created_at"))
     if not case_id or registered_at is None:
         raise ValueError("케이스 ID 또는 등록 시각(created_at)이 없습니다.")
+    status = _clean(case.get("status"))
+    if status not in STATUS_OPTIONS:
+        raise ValueError(f"알 수 없는 상태 값입니다: {status!r}")
     patient = patient or {}
     department = department or {}
     return ExamRecord(
@@ -318,31 +297,11 @@ def _exam_from_case(
         exam_name=_clean(case.get("exam_info")),
         exam_at=_to_datetime(case.get("exam_at")),
         registered_at=registered_at,
-        status=_display_status(case.get("status"), assignee_uid),
+        status=status,
         department=_clean(department.get("name")),
         created_by=_clean(case.get("created_by")),
         assignee_uid=assignee_uid,
     )
-
-
-def _display_status(raw: object, assignee_uid: str | None) -> str:
-    """백엔드 상태 값을 화면 상태(미배정 / 배정 완료 / 검토 중 / 검토 완료)로 바꿉니다.
-
-    - 검토 대기: 담당자가 배정되었으면 배정 완료, 아니면 미배정 (배정은 case_assignees 문서로 판단)
-    - 검토 중: 검토 중 (검토 담당자가 "검토 시작"을 누른 뒤, 검토 완료 전까지)
-    - 검토 완료: 검토 완료
-    - 팀이 화면 상태 값을 그대로 저장하기로 하면 그 값을 그대로 씁니다.
-    """
-    status = _clean(raw)
-    if status in STATUS_OPTIONS:
-        return status
-    if status == BACKEND_STATUS_WAITING:
-        return STATUS_ASSIGNED if assignee_uid else STATUS_UNASSIGNED
-    if status == BACKEND_STATUS_REVIEWING:
-        return STATUS_REVIEWING
-    if status == BACKEND_STATUS_DONE:
-        return STATUS_DONE
-    raise ValueError(f"알 수 없는 상태 값입니다: {status!r}")
 
 
 def _to_datetime(value: object) -> datetime | None:
@@ -1471,28 +1430,3 @@ def render(user: CurrentUser) -> ExamListEvent | None:
             _render_confirm(confirm[0])
 
     return st.session_state.pop(_EVENT_KEY, None)
-
-
-def _preview_user() -> CurrentUser:
-    """미리보기 사용자. 주소 끝에 ?role=REVIEWER처럼 붙이면 그 역할로 봅니다(없거나 잘못된 값이면 등록 담당자)."""
-    role = _clean(st.query_params.get("role")).upper()
-    if role not in ROLE_LABELS or role == ROLE_REGISTRAR:
-        return _PREVIEW_USER
-    return current_user_from_profile({"uid": f"preview-{role.lower()}", "role": role, "name": _PREVIEW_USER.name})
-
-
-if __name__ == "__main__":
-    # 단독 실행 시 샘플 사용자로 화면을 미리 봅니다. 화면 이동은 app.py에서 처리할 예정이라 안내만 띄웁니다.
-    st.set_page_config(page_title="PACS 검사 목록", layout="wide")
-    # 왼쪽 사이드바는 app.py가 그리는 공통 부품이라, 미리보기에서도 같은 부품으로 그립니다(메뉴 이동은 안내만).
-    from src.ui.components import layout
-
-    if layout.render(layout.SCREEN_CASE_LIST) is not None:
-        st.toast("다른 화면 이동은 app.py 연결 후 동작합니다.")
-    event = render(_preview_user())
-    if event is not None:
-        preview_messages = {
-            EVENT_EDIT: "수정 화면(검사 등록 수정 모드) 이동은 app.py 연결 후 동작합니다.",
-            EVENT_OPEN_VIEWER: "영상 뷰어 화면은 준비 중입니다.",
-        }
-        st.toast(preview_messages.get(event.kind, "해당 화면은 준비 중입니다."))

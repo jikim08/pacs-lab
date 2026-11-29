@@ -42,11 +42,10 @@ from datetime import date, datetime
 import streamlit as st
 
 from src.config import MAX_IMAGE_SIZE_MB
-from src.ui.components.layout import SCREEN_CASE_LIST
+from src.ui.components.layout import ROLE_LABELS, SCREEN_CASE_LIST
 from src.ui.case_list import (
     EVENT_NAVIGATE,
     KST,
-    ROLE_LABELS,
     ROLE_REGISTRAR,
     CurrentUser,
     current_user_from_profile,
