@@ -28,7 +28,7 @@ FIREBASE_CREDENTIALS_PATH = (
 
 
 # 이미지 업로드 설정
-ALLOWED_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg")
+ALLOWED_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "dcm")
 MAX_IMAGE_SIZE_MB = 20
 MAX_IMAGE_SIZE_BYTES = MAX_IMAGE_SIZE_MB * 1024 * 1024
 

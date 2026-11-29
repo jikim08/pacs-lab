@@ -2,6 +2,7 @@ from src.repositories.user import get_user
 from src.auth.firebase_auth import verify_token
 
 from src.models import Case, CaseAssignment
+from src.exception import PermissionDeniedError, ValidationError
 
 # 사용자 권한 확인
 def require_case_registration(user_id: str) -> None:
@@ -49,16 +50,57 @@ def get_current_user(id_token: str) -> dict:
         "role": profile["role"],
     }
 
+def _require_valid_user(uid: str) -> dict:
+    """등록된 사용자이며 앱에서 허용하는 역할인지 검사한다."""
+    try:
+        user = require_case_read(uid)
+    except PermissionError as error:
+        raise PermissionDeniedError(str(error)) from error
+
+    if user.get("role") not in {"REGISTRAR", "REVIEWER", "ADMIN"}:
+        raise PermissionDeniedError("사용자 역할 설정을 확인하세요.")
+
+    return user
+
+
+def _require_assigned_reviewer(
+    uid: str,
+    user: dict,
+    case: Case,
+    assignment: CaseAssignment | None,
+) -> None:
+    """해당 케이스에 배정된 검토 담당자인지 검사한다."""
+    if user["role"] != "REVIEWER":
+        raise PermissionDeniedError("검토 담당자만 수행할 수 있습니다.")
+
+    case_id = case.get("case_id")
+    if not case_id:
+        raise ValidationError("케이스 ID가 필요합니다.")
+
+    if assignment is None:
+        raise PermissionDeniedError("검토 담당자가 배정되지 않았습니다.")
+
+    if assignment.get("case_id") != case_id:
+        raise PermissionDeniedError("케이스와 담당자 배정 정보가 일치하지 않습니다.")
+
+    if assignment.get("user_id") != uid.strip():
+        raise PermissionDeniedError("본인에게 배정된 케이스만 작업할 수 있습니다.")
+    
 def require_case_access(
     uid: str,
     case: Case,
     assignment: CaseAssignment | None,
 ) -> None:
-    """특정 케이스의 조회 권한을 검사한다.
+    """사용자 역할과 배정에 따라 케이스 조회 권한을 검사한다."""
+    user = _require_valid_user(uid)
 
-    사용자 역할과 담당 범위를 함께 확인한다.
-    """
-    raise NotImplementedError
+    if not case.get("case_id"):
+        raise ValidationError("케이스 ID가 필요합니다.")
+
+    if user["role"] in {"ADMIN", "REGISTRAR"}:
+        return
+
+    _require_assigned_reviewer(uid, user, case, assignment)
 
 
 def require_case_processing(
@@ -66,8 +108,12 @@ def require_case_processing(
     case: Case,
     assignment: CaseAssignment | None,
 ) -> None:
-    """해당 케이스의 영상 처리 권한을 검사한다."""
-    raise NotImplementedError
+    """배정된 검토 담당자에게 검토 중인 케이스의 영상처리를 허용한다."""
+    user = _require_valid_user(uid)
+    _require_assigned_reviewer(uid, user, case, assignment)
+
+    if case.get("status") != "검토 중":
+        raise ValidationError("검토 중인 케이스만 영상처리할 수 있습니다.")
 
 
 def require_case_review(
@@ -75,10 +121,14 @@ def require_case_review(
     case: Case,
     assignment: CaseAssignment | None,
 ) -> None:
-    """해당 케이스의 검토 작업 권한을 검사한다."""
-    raise NotImplementedError
+    """해당 케이스에 배정된 검토 담당자인지 검사한다."""
+    user = _require_valid_user(uid)
+    _require_assigned_reviewer(uid, user, case, assignment)
 
 
 def require_case_assignment(uid: str) -> None:
-    """담당자를 배정하거나 변경할 권한을 검사한다."""
-    raise NotImplementedError
+    """관리자에게 담당자 배정과 변경을 허용한다."""
+    user = _require_valid_user(uid)
+
+    if user["role"] != "ADMIN":
+        raise PermissionDeniedError("관리자만 검토 담당자를 배정할 수 있습니다.")
