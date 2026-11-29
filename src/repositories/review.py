@@ -5,6 +5,7 @@
 - review_records/{review_id}: 메모·리포트 (수정도 새 문서로 추가)
 - case_history/{history_id} : 담당자·상태 변경 이력
 권한과 상태 규칙은 services/review.py에서 검사하고, 여기서는 저장과 조회만 한다.
+저장 시각(assigned_at, created_at, updated_at)은 저장할 때 Firebase 서버 시각(SERVER_TIMESTAMP)으로 넣는다.
 """
 
 from datetime import datetime
@@ -82,12 +83,13 @@ def get_case_assignment(case_id: str) -> CaseAssignment | None:
 
 
 def save_case_assignment(assignment: CaseAssignment) -> None:
-    """현재 담당자 정보를 저장한다. 같은 케이스의 기존 배정은 교체한다.
+    """현재 담당자 정보를 저장한다. 같은 케이스의 기존 배정은 교체한다. assigned_at은 서버 시각.
 
     배정 권한과 재배정 가능 여부는 서비스에서 검사한다.
     사용처: services/review.assign_reviewer (← ui/review_assign.py 배정하기 버튼)
     """
     case_id, data = _split_id(assignment, "case_id")
+    data["assigned_at"] = firestore.SERVER_TIMESTAMP
     try:
         get_db().collection(_ASSIGNMENTS_COLLECTION).document(case_id).set(data)
     except _STORAGE_ERRORS as error:
@@ -97,11 +99,12 @@ def save_case_assignment(assignment: CaseAssignment) -> None:
 # ── 검토 기록(메모·리포트) ───────────────────────────────────────────────────
 
 def save_review_record(record: ReviewRecord) -> None:
-    """메모 또는 리포트를 새 문서로 저장한다. 같은 review_id가 있으면 ConflictError.
+    """메모 또는 리포트를 새 문서로 저장한다 (created_at·updated_at은 서버 시각). 같은 review_id가 있으면 ConflictError.
 
     사용처: services/review.save_memo, save_report (← ui/case_detail.py 메모·리포트 저장)
     """
     review_id, data = _split_id(record, "review_id")
+    data["created_at"] = data["updated_at"] = firestore.SERVER_TIMESTAMP
     try:
         get_db().collection(_RECORDS_COLLECTION).document(review_id).create(data)
     except Conflict as error:
@@ -123,12 +126,13 @@ def list_review_records(case_id: str) -> list[ReviewRecord]:
 # ── 변경 이력 ────────────────────────────────────────────────────────────────
 
 def save_case_history(history: CaseHistory) -> None:
-    """담당자 또는 상태 변경 이력을 새 문서로 저장한다. 같은 history_id가 있으면 ConflictError.
+    """담당자 또는 상태 변경 이력을 새 문서로 저장한다 (created_at은 서버 시각). 같은 history_id가 있으면 ConflictError.
 
     사용처: services/review.assign_reviewer(배정 이력),
             ui/review_assign.py save_history(저장하지 못한 배정 이력 다시 저장)
     """
     history_id, data = _split_id(history, "history_id")
+    data["created_at"] = firestore.SERVER_TIMESTAMP
     try:
         get_db().collection(_HISTORY_COLLECTION).document(history_id).create(data)
     except Conflict as error:
@@ -149,13 +153,14 @@ def list_case_history(case_id: str) -> list[CaseHistory]:
 # ── 상태 변경 ────────────────────────────────────────────────────────────────
 
 def change_status_with_history(history: CaseHistory) -> None:
-    """케이스 상태 변경과 STATUS_CHANGED 이력 추가를 한 트랜잭션으로 저장한다.
+    """케이스 상태 변경과 STATUS_CHANGED 이력 추가를 한 트랜잭션으로 저장한다 (검사 updated_at·이력 created_at은 서버 시각).
 
     before_value는 현재 상태, after_value는 바꿀 상태.
     케이스 없음: NotFoundError / 그사이 상태가 바뀜 또는 같은 history_id 있음: ConflictError
     사용처: services/review.start_review, complete_review (← ui/case_detail.py 검토 시작·완료 버튼)
     """
     history_id, history_data = _split_id(history, "history_id")
+    history_data["created_at"] = firestore.SERVER_TIMESTAMP
     case_id = history["case_id"]
     _validate_id(case_id)
     if history["kind"] != "STATUS_CHANGED" or not history["before_value"] or not history["after_value"]:
@@ -169,7 +174,7 @@ def change_status_with_history(history: CaseHistory) -> None:
             raise NotFoundError("해당 검사를 찾을 수 없습니다.")
         if (snapshot.to_dict() or {}).get("status") != history["before_value"]:
             raise ConflictError("그사이 검사 상태가 바뀌었습니다. 화면을 새로고침해 주세요.")
-        transaction.update(case_ref, {"status": history["after_value"], "updated_at": history["created_at"]})
+        transaction.update(case_ref, {"status": history["after_value"], "updated_at": firestore.SERVER_TIMESTAMP})
         transaction.create(db.collection(_HISTORY_COLLECTION).document(history_id), history_data)
 
     try:

@@ -4,11 +4,11 @@
 - 재배정은 배정 완료 상태에서만 가능하다.
 - 상태가 바뀔 때마다 STATUS_CHANGED, 담당자가 바뀔 때마다 ASSIGNMENT_CHANGED 이력을 남긴다.
 - 권한 판단은 services/access_policy.py, 저장과 조회는 repositories/review.py가 맡는다.
+- 시각(배정·이력·메모·리포트)은 저장소가 저장할 때 Firebase 서버 시각(SERVER_TIMESTAMP)으로 넣는다.
 '''
 
 import time
 from collections.abc import Iterable
-from datetime import datetime, timezone
 from typing import cast
 from uuid import uuid4
 
@@ -75,10 +75,6 @@ def _clean_content(content: str | None, name: str) -> str:
     return content
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _get_case(case_id: str) -> Case:
     case = cases.get_case(case_id)
     if case is None:
@@ -134,9 +130,8 @@ def _reviewable_case(uid: str, case_id: str, status: CaseStatus, message: str) -
 
 # ── 이력 ─────────────────────────────────────────────────────────────────────
 
-def _new_history(
-    case_id: str, kind: str, before: str | None, after: str, changed_by: str, at: datetime,
-) -> CaseHistory:
+# 시각(created_at)은 저장할 때 서버 시각으로 들어간다
+def _new_history(case_id: str, kind: str, before: str | None, after: str, changed_by: str) -> CaseHistory:
     return cast(CaseHistory, {
         "history_id": uuid4().hex,
         "case_id": case_id,
@@ -144,15 +139,12 @@ def _new_history(
         "before_value": before,
         "after_value": after,
         "changed_by": changed_by,
-        "created_at": at,
     })
 
 
 # 상태 변경과 STATUS_CHANGED 이력을 한 트랜잭션으로 저장 (그사이 상태가 바뀌었으면 ConflictError)
-def _change_status(
-    case_id: str, before: CaseStatus, after: CaseStatus, changed_by: str, at: datetime | None = None,
-) -> None:
-    history = _new_history(case_id, "STATUS_CHANGED", before, after, changed_by, at or _now())
+def _change_status(case_id: str, before: CaseStatus, after: CaseStatus, changed_by: str) -> None:
+    history = _new_history(case_id, "STATUS_CHANGED", before, after, changed_by)
     reviews.change_status_with_history(history)
 
 
@@ -231,20 +223,15 @@ def assign_reviewer(
     if current_uid == reviewer_uid:
         raise ConflictError("이미 이 검토 담당자에게 배정된 검사입니다.")
 
-    now = _now()
     # 상태를 먼저 바꾼다: 동시에 첫 배정을 하면 늦은 쪽은 여기서 ConflictError가 나고 아무것도 저장되지 않는다
     if status == _UNASSIGNED:
-        _change_status(case_id, _UNASSIGNED, _ASSIGNED, actor, now)
+        _change_status(case_id, _UNASSIGNED, _ASSIGNED, actor)
 
-    assignment: CaseAssignment = {
-        "case_id": case_id,
-        "user_id": reviewer_uid,
-        "assigned_by": actor,
-        "assigned_at": now,
-    }
+    # 배정 시각(assigned_at)은 저장할 때 서버 시각으로 들어간다
+    assignment = cast(CaseAssignment, {"case_id": case_id, "user_id": reviewer_uid, "assigned_by": actor})
     reviews.save_case_assignment(assignment)
 
-    history = _new_history(case_id, "ASSIGNMENT_CHANGED", current_uid, reviewer_uid, actor, now)
+    history = _new_history(case_id, "ASSIGNMENT_CHANGED", current_uid, reviewer_uid, actor)
     if not _save_history(history, HISTORY_SAVE_ATTEMPTS):
         raise HistoryNotSavedError(history)
     return assignment
@@ -311,13 +298,12 @@ def complete_review(uid: str, case_id: str) -> None:
 _MSG_NOT_WRITABLE = "검토 중인 검사에서만 메모와 리포트를 저장할 수 있습니다."
 
 
-# 수정도 덮어쓰지 않고 새 기록으로 추가한다(이전 기록 보존)
+# 수정도 덮어쓰지 않고 새 기록으로 추가한다(이전 기록 보존). 시각은 저장할 때 서버 시각으로 들어간다
 def _new_record(
     uid: str, case_id: str, kind: ReviewKind, content: str,
     file_id: str | None, processing_result_id: str | None,
 ) -> ReviewRecord:
-    now = _now()
-    record: ReviewRecord = {
+    record = cast(ReviewRecord, {
         "review_id": uuid4().hex,
         "case_id": case_id,
         "kind": kind,
@@ -325,9 +311,7 @@ def _new_record(
         "author_id": uid.strip(),
         "file_id": file_id,
         "processing_result_id": processing_result_id,
-        "created_at": now,
-        "updated_at": now,
-    }
+    })
     reviews.save_review_record(record)
     return record
 
