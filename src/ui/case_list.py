@@ -1,21 +1,13 @@
-"""PACS 검사 목록 화면.
+"""PACS 검사 목록 화면 (Figma 1440×960, key가 붙은 st.container + CSS 좌표).
 
-화면 요소와 입력 처리는 Streamlit 위젯으로 구성하고, 모양은 Figma 디자인(1440×960 기준)을 CSS로 맞춥니다.
-검사 데이터는 ``load_exams``가 백엔드(services.case.get_case_list 등)에서 불러옵니다.
+구성: 상태 카드, 검색 조건(환자·등록일·검사 장비·상태), 검사 표, 검사 상세 패널, 수정 확인창
+데이터: components.exam_list (최근 검사 = 상태 카드, 검색 결과 = 표)
+권한: 수정 버튼은 등록 담당자에게만 보이고, 본인이 등록한 미배정 검사에서만 누를 수 있다.
 
-app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``ExamListEvent``로 화면 이동(영상 뷰어, 수정,
-로그아웃)을 처리합니다. 로그아웃·수정 버튼은 화면 가운데 확인창을 거친 뒤에 이벤트를 보냅니다.
-왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.layout.render``로 그립니다.
-이 화면은 사이드바 자리(왼쪽 204)를 비워 두고 그립니다.
-- EVENT_EDIT(case_id): 검사 등록 화면의 수정 모드로 이동합니다(case_register.start_edit 참고).
-
-app.py에서 함께 쓰는 함수:
-- ``components.user.current_user_from_profile(profile)``: 로그인 사용자 정보를 render에 넘길 CurrentUser로 바꿉니다.
-- ``components.exam_list.refresh_exams()``: 검사 등록·수정·배정 후 호출. 다음 화면 표시 때 목록을 새로 불러옵니다.
-- ``reset_state()``: 이 화면이 세션에 저장한 검색 조건·선택·목록 캐시를 지웁니다.
-
-상단 바와 로그아웃은 공통 레이아웃(components.layout)이 맡습니다. 로그아웃 때 session.logout()이 세션 값을
-모두 지우므로 이 화면의 값도 함께 지워집니다.
+app.py는 render(current_user)를 호출하고, 돌려받은 ExamListEvent로 화면을 옮긴다.
+- EVENT_OPEN_VIEWER(case_id): 영상 뷰어 / EVENT_EDIT(case_id): 검사 등록 화면의 수정 모드
+- reset_state(): 이 화면의 세션 값과 검사 목록 캐시를 지운다.
+사이드바·상단 바·로그아웃은 components.layout이 맡는다.
 """
 
 from __future__ import annotations
@@ -64,42 +56,39 @@ from src.ui.components.widgets import today as _today
 
 # ── 업무 규칙 ────────────────────────────────────────────────────────────────
 
-# 수정할 수 있는 상태입니다. 미배정 검사만 수정할 수 있고, 검토 담당자가 배정된 뒤
-# (배정 완료·검토 중·검토 완료)에는 수정할 수 없습니다.
+# 수정할 수 있는 상태 (미배정만)
 EDITABLE_STATUSES = frozenset({STATUS_UNASSIGNED})
 
-MODALITY_OPTIONS = ("CT", "MR", "CR", "US")
+MODALITY_OPTIONS = ("CT", "MR", "CR", "US")  # 검사 장비 선택지
 
-# ── 화면 이동 이벤트 (render가 돌려주는 ExamListEvent.kind / target 값) ─────────────
+# ── 화면 이동 이벤트 (ExamListEvent.kind) ─────────────────────────────────────
 
 EVENT_OPEN_VIEWER = "open_viewer"  # 영상 뷰어 버튼 (case_id 포함)
 EVENT_EDIT = "edit"  # 수정 확인창의 수정 버튼 (case_id 포함)
 
-# ── 안내 문구 (디자인 확정 전 임시 문구) ──────────────────────────────────────────
+# ── 안내 문구 ────────────────────────────────────────────────────────────────
 
 MSG_NO_RESULT = "조건에 맞는 검사가 없습니다. 검색 조건을 변경해 보세요."
 MSG_NO_SELECTION = "목록에서 검사를 선택하면 상세 정보가 표시됩니다."
 MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."
-MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 달력이 기간을 자동 정렬해서 보통은 나오지 않음(안전장치)
+MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 안전장치 (달력이 기간을 정렬함)
 
-# ── 세션 상태 키 ─────────────────────────────────────────────────────────────
-# 이 화면이 세션에 저장하는 값은 모두 _STATE_PREFIX로 시작합니다(reset_state가 이 이름으로 한꺼번에 지움).
+# ── 세션 상태 키 (_STATE_PREFIX로 시작하는 키는 reset_state가 지움) ──────────────
 
 _STATE_PREFIX = "_pacs_list_"
-_APPLIED_FILTER_KEY = "_pacs_list_applied_filter"
-_FILTER_VERSION_KEY = "_pacs_list_filter_version"
-_SELECTED_KEY = "_pacs_list_selected_case"
+_APPLIED_FILTER_KEY = "_pacs_list_applied_filter"  # 검색 버튼으로 적용한 조건
+_FILTER_VERSION_KEY = "_pacs_list_filter_version"  # 검색 후 입력칸 초기화용
+_SELECTED_KEY = "_pacs_list_selected_case"  # 선택한 case_id
 _EVENT_KEY = "_pacs_list_event"
 _NOTICE_KEY = "_pacs_list_notice"
-# 등록일 달력: 열림 여부, 고르는 중인 기간(시작일, 종료일 또는 None), 달력에 보이는 달(1일)
+# 등록일 달력: 열림, 고르는 중인 기간, 보이는 달
 _CAL_OPEN_KEY = "_pacs_list_cal_open"
 _CAL_DRAFT_KEY = "_pacs_list_cal_draft"
 _CAL_MONTH_KEY = "_pacs_list_cal_month"
 
-# 화면 가운데 확인창: ("edit", case_id)
-_CONFIRM_KEY = "_pacs_list_confirm"
+_CONFIRM_KEY = "_pacs_list_confirm"  # 수정 확인창: ("edit", case_id)
 
-# 확인창 문구(Figma "검사 목록 · 수정 확인"): 제목, 안내 두 줄, 확인 버튼 글자
+# 확인창 문구: 제목, 안내 두 줄, 확인 버튼 글자
 CONFIRM_TEXTS = {
     "edit": (
         "수정하시겠습니까?",
@@ -113,40 +102,37 @@ CONFIRM_TEXTS = {
 
 @dataclass(frozen=True)
 class ExamListEvent:
-    """사용자가 다른 화면으로 이동하려 할 때 render가 돌려주는 값."""
+    """render가 돌려주는 화면 이동 요청."""
 
     kind: str  # EVENT_OPEN_VIEWER | EVENT_EDIT
     case_id: str | None = None
 
 
 def reset_state() -> None:
-    """이 화면이 세션에 저장한 값(검색 조건, 선택, 필터 칸)과 검사 목록 캐시를 지웁니다."""
+    """이 화면의 세션 값과 검사 목록 캐시를 지운다."""
     for key in [k for k in st.session_state.keys() if str(k).startswith(_STATE_PREFIX)]:
         del st.session_state[key]
     exam_list.refresh_exams()
 
 
-# ── 권한 ───────────────────────────────────────────────────────────
+# ── 권한 (수정 버튼) ─────────────────────────────────────────────────────────
 
 def is_registrar(user: CurrentUser) -> bool:
     return user.role == ROLE_REGISTRAR
 
 
 def can_edit(user: CurrentUser, exam: ExamRecord) -> bool:
-    """등록 담당자가 본인이 등록한, 수정 가능한 상태의 검사일 때만 수정할 수 있습니다."""
+    """등록 담당자 + 본인이 등록 + 미배정일 때만 수정 가능."""
     return is_registrar(user) and exam.created_by == user.uid and exam.status in EDITABLE_STATUSES
 
 
-# ── 아이콘 (검사 목록 전용. 공통 아이콘은 components.widgets) ─────────────────
+# ── 아이콘 (이 화면 전용, 공통 아이콘은 components.widgets) ───────────────────
 
 _ICON_CHEVRON_DOWN = _svg(18, 18, f'<path d="M5.25 7.5L9 11.25L12.75 7.5" stroke-width="1.6" {STROKE} stroke="#555555"/>')
 _ICON_CHECK = _svg(20, 20, f'<path d="M4.16667 10L8.33333 14.1667L15.8333 5.83333" stroke-width="1.41667" {STROKE} stroke="#626262"/>')
 
 
-# ── 화면 배치 CSS ────────────────────────────────────────────────────────────
-# 모든 크기는 화면 높이에 비례하는 --u(= 화면 높이 / 960) 단위이고, 좌표는 Figma 레이어 값을 그대로 씁니다.
-# 화면이 디자인(1440)보다 넓으면 본문과 표 너비가 늘어나고, 오른쪽 요소는 오른쪽 끝을 기준으로 붙습니다.
-# 글자는 로그인 화면과 같이 key가 붙은 st.container 안의 st.markdown으로 그리고, 위치와 글꼴은 key 이름으로 정합니다.
+# ── 화면 배치 CSS (--u = 화면 높이 / 960, 좌표는 Figma 값) ────────────────────
 
 _STYLE = """
 <style>
@@ -154,10 +140,7 @@ _STYLE = """
 
 html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 
-/* 처리 중 화면: 목록 조회나 화면 이동처럼 실행이 0.4초 넘게 걸리면 화면을 살짝 회색으로 덮고
-   가운데에 회전 표시를 띄웁니다. 끝나면 자동으로 사라집니다. 짧은 실행(줄 선택, 시계 갱신)에서는 보이지 않습니다.
-   Streamlit이 실행 중일 때 stApp에 붙이는 data-test-script-state="running" 표시를 이용합니다.
-   보이는 동안에는 덮개가 클릭을 막아 같은 버튼을 여러 번 누르는 것도 막습니다. */
+/* 처리 중: 0.4초 넘게 걸리면 회색으로 덮고 회전 표시 */
 [data-testid="stApp"][data-test-script-state="running"]::before,
 [data-testid="stApp"][data-test-script-state="running"]::after {
   content:''; position:fixed; z-index:1000000; visibility:hidden; opacity:0;
@@ -183,7 +166,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 }
 .st-key-pacs_list_stage * { box-sizing:border-box; }
 
-/* Streamlit 요소의 기본 간격·여백·글꼴을 없애고, 아래에서 지정한 값만 쓰게 합니다. */
+/* Streamlit 기본 간격·여백·글꼴 제거 */
 .st-key-pacs_list_stage [data-testid="stVerticalBlock"],
 .st-key-pacs_list_stage [data-testid="stHorizontalBlock"] { gap:0 !important; }
 .st-key-pacs_list_stage [data-testid="stElementContainer"] { margin:0 !important; }
@@ -206,7 +189,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_list_table, .st-key-pacs_list_detail, .st-key-pacs_list_edit, .st-key-pacs_list_viewer {
   position:absolute !important;
 }
-/* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
+/* 절대 좌표 글자 칸: 내용 너비, 한 줄 */
 [class*="st-key-pacs_list_stat_label_"], [class*="st-key-pacs_list_stat_value_"], [class*="st-key-pacs_list_stat_note_"],
 [class*="st-key-pacs_list_th_"], [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"],
 [class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_cmod_"], [class*="st-key-pacs_list_cexam_"],
@@ -232,7 +215,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_list_title_text { font-size:calc(26 * var(--u)); line-height:calc(39 * var(--u)); font-weight:700; color:#1d1d1d; }
 .st-key-pacs_list_subtitle { margin:calc(5 * var(--u)) 0 0 1px; font-size:calc(13 * var(--u)); line-height:calc(20 * var(--u)); color:#727272; }
 
-/* 통계 카드 5개(전체 + 상태 4개): 높이 88, 간격 17~18. 너비는 화면 폭을 5등분합니다. */
+/* 상태 카드 5개: 높이 88, 화면 폭 5등분 */
 .st-key-pacs_list_stage .st-key-pacs_list_stats {
   left:calc(32 * var(--u)); right:calc(32 * var(--u)); top:calc(110 * var(--u)); width:auto !important;
   flex-wrap:nowrap !important; gap:calc(17.33 * var(--u)) !important;
@@ -302,7 +285,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   background:#fff @ICON_SEARCH_FIELD@ calc(12 * var(--u)) center / calc(18 * var(--u)) no-repeat !important;
 }
 .st-key-pacs_list_field_query input { padding:0 calc(12 * var(--u)) 0 calc(39 * var(--u)) !important; }
-/* 등록일 칸: 버튼을 입력칸 모양으로(왼쪽 달력 아이콘 (12, 12) 18×18, 글자는 x 39부터). 누르면 아래 달력이 열림 */
+/* 등록일 칸: 버튼을 입력칸 모양으로 */
 .st-key-pacs_list_field_dates { position:relative !important; overflow:visible !important; }
 .st-key-pacs_list_dates_button button {
   width:100% !important; height:calc(42 * var(--u)) !important; min-height:0 !important;
@@ -316,7 +299,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_list_dates_button button:hover,
 .st-key-pacs_list_dates_box_open .st-key-pacs_list_dates_button button { border-color:#555 !important; }
 
-/* ── 등록일 기간 선택 달력: 등록일 칸과 같은 폭, 안쪽 여백 20, 줄 간격 16 (Figma "검사일 · 기간 선택 달력") ── */
+/* ── 등록일 달력: 등록일 칸과 같은 폭 ── */
 .st-key-pacs_list_cal_backdrop {
   position:fixed !important; inset:0; z-index:30; width:100vw !important; height:100vh !important; opacity:0;
 }
@@ -330,9 +313,9 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   color:#252525; line-height:1.5;
 }
 .st-key-pacs_list_cal > div { width:100% !important; max-width:none !important; }
-/* 달력 안 버튼: Streamlit 기본 모양을 없애고 칸을 꽉 채웁니다(:where로 우선순위를 낮춰 아래 개별 크기가 이기게 함). */
+/* 달력 안 버튼: 기본 모양 제거, 칸 채우기 (:where로 우선순위 낮춤) */
 .st-key-pacs_list_cal :where([data-testid="stElementContainer"], [data-testid="stButton"]) { width:100% !important; height:100% !important; }
-/* 버튼을 줄 기준선이 아닌 칸 위쪽에 맞춥니다(아이콘만 있는 버튼이 아래로 밀리지 않게). */
+/* 버튼을 칸 위쪽에 맞춤 */
 .st-key-pacs_list_cal [data-testid="stButton"] { display:flex !important; line-height:0; }
 .st-key-pacs_list_cal button {
   width:100% !important; height:100% !important; min-height:0 !important; padding:0 !important;
@@ -422,7 +405,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 }
 .st-key-pacs_list_cal .st-key-pacs_list_cal_apply button:hover { background:#3a3a3a !important; }
 
-/* ── 검사 장비·검토 상태 선택 메뉴 (Figma "선택 메뉴"): 화면 높이 기준 크기(메뉴는 화면 밖 층에 그려져 --u를 못 씀) ── */
+/* ── 선택 메뉴 (화면 밖 층이라 --u 대신 100vh 사용) ── */
 [data-testid="stSelectboxVirtualDropdown"] {
   height:auto !important; max-height:none !important; padding:calc(6 * 100vh / 960) !important;
   background:#fff !important; border:1px solid #dedede !important; border-radius:calc(8 * 100vh / 960) !important;
@@ -445,7 +428,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   font-weight:700;
 }
 
-/* ── 수정 확인창: 상단 바 아래 가운데 440 폭, 안쪽 여백 28, 줄 간격 20. 뒤는 뿌옇게 덮고 누르면 닫힘 ── */
+/* ── 수정 확인창: 상단 바 아래 가운데 440 폭 ── */
 .st-key-pacs_list_modal_backdrop {
   position:fixed !important; inset:0; z-index:40; width:100vw !important; height:100vh !important;
   background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
@@ -565,7 +548,6 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); font-weight:500; color:#555;
 }
 [class*="st-key-pacs_list_cexam_"] {
-  /* 오른쪽 끝은 등록 일시(예: 11.22 10:38)와 겹치지 않는 위치입니다. */
   left:calc(324 * var(--u)); right:calc(306 * var(--u)); top:calc(15 * var(--u));
   font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
 }
@@ -597,14 +579,14 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#858585;
 }
 
-/* 상태 배지: 80×26. key에 상태 종류(done / reviewing / assigned / unassigned)가 들어갑니다. */
+/* 상태 배지 80×26 (key: done / reviewing / assigned / unassigned) */
 [class*="st-key-pacs_list_cbadge_"], [class*="st-key-pacs_list_dbadge_"] {
   width:calc(80 * var(--u)) !important; height:calc(26 * var(--u)); display:flex !important;
   align-items:center; justify-content:center; border-radius:calc(6 * var(--u)); text-align:center;
   font-size:calc(11 * var(--u)); line-height:calc(15 * var(--u));
 }
 [class*="st-key-pacs_list_cbadge_done_"], .st-key-pacs_list_dbadge_done { background:#252525; color:#fff; }
-/* 검토 중: 진행 중인 검사가 눈에 띄도록 파란 박스(검사 등록 화면의 파란색과 같은 색) */
+/* 검토 중: 파란 배지 */
 [class*="st-key-pacs_list_cbadge_reviewing_"], .st-key-pacs_list_dbadge_reviewing {
   background:#edf3fc; color:#3266c3; border:1px solid #c5d6f2; font-weight:700;
 }
@@ -696,12 +678,12 @@ def _select(case_id: str) -> None:
 
 
 def _filter_key(name: str) -> str:
-    # 검색 후 필터 칸을 비우기 위해, 칸의 key에 버전 번호를 붙여 새 칸으로 다시 만듭니다.
+    # 검색 후 입력칸을 비우려고 key에 버전 번호를 붙인다
     return f"_pacs_list_{name}_{st.session_state.get(_FILTER_VERSION_KEY, 0)}"
 
 
 def _normalize_dates(value: object) -> tuple[date, date] | None:
-    """등록일 칸에 저장된 값(날짜 하나 또는 (시작, 종료))을 (시작, 종료)로 맞춥니다. 알 수 없으면 None."""
+    """등록일 칸 값을 (시작, 종료)로 맞춘다. 알 수 없으면 None."""
     if isinstance(value, date):
         return value, value
     if isinstance(value, (tuple, list)) and value:
@@ -713,7 +695,7 @@ def _normalize_dates(value: object) -> tuple[date, date] | None:
 
 
 def _pending_dates() -> tuple[date, date]:
-    """등록일 칸에 지금 들어 있는 기간(검색 버튼을 누르기 전). 고른 적이 없으면 기본 기간(최근 7일)입니다."""
+    """검색 전 등록일 칸의 기간 (없으면 최근 7일)."""
     dates = _normalize_dates(st.session_state.get(_filter_key("dates")))
     if dates:
         return dates
@@ -722,7 +704,7 @@ def _pending_dates() -> tuple[date, date]:
 
 
 def _cal_toggle() -> None:
-    """등록일 칸을 누르면 달력을 열고(지금 칸의 기간으로 시작), 열려 있으면 닫습니다."""
+    """등록일 칸: 달력 열기·닫기."""
     state = st.session_state
     if state.get(_CAL_OPEN_KEY):
         _cal_close()
@@ -734,23 +716,23 @@ def _cal_toggle() -> None:
 
 
 def _cal_close() -> None:
-    """달력을 닫습니다. 적용 버튼을 누르지 않았으면 고르던 기간은 버립니다."""
+    """달력 닫기 (적용 전 기간은 버림)."""
     for key in (_CAL_OPEN_KEY, _CAL_DRAFT_KEY, _CAL_MONTH_KEY):
         st.session_state.pop(key, None)
 
 
 def _cal_pick(day: date) -> None:
-    """날짜를 누르면 기간을 고릅니다: 첫 번째는 시작일, 두 번째는 종료일(앞 날짜를 누르면 둘을 바꿔 정렬)."""
+    """첫 번째 누른 날은 시작일, 두 번째는 종료일."""
     state = st.session_state
     start, end = state.get(_CAL_DRAFT_KEY) or (day, day)
     if end is not None:
-        state[_CAL_DRAFT_KEY] = (day, None)  # 기간이 이미 정해져 있으면 새로 고르기 시작
+        state[_CAL_DRAFT_KEY] = (day, None)  # 새로 고르기 시작
     elif day < start:
         state[_CAL_DRAFT_KEY] = (day, start)
     else:
         state[_CAL_DRAFT_KEY] = (start, day)
     if _month_start(day) != state.get(_CAL_MONTH_KEY):
-        state[_CAL_MONTH_KEY] = _month_start(day)  # 앞뒤 달의 날짜를 누르면 그 달로 넘어갑니다
+        state[_CAL_MONTH_KEY] = _month_start(day)  # 앞뒤 달 날짜면 그 달로
 
 
 def _cal_preset(days: int) -> None:
@@ -764,10 +746,7 @@ def _cal_move(step: int) -> None:
 
 
 def _cal_apply() -> None:
-    """고른 기간을 등록일 칸에 넣고 달력을 닫습니다. 실제 목록 검색은 검색 버튼을 누를 때 적용됩니다.
-
-    종료일을 고르지 않았으면 시작일 하루만 고른 것으로 봅니다.
-    """
+    """고른 기간을 등록일 칸에 넣고 달력을 닫는다 (검색은 검색 버튼에서)."""
     state = st.session_state
     draft = state.get(_CAL_DRAFT_KEY)
     if draft:
@@ -777,7 +756,7 @@ def _cal_apply() -> None:
 
 
 def _ask_confirm(kind: str, case_id: str | None = None) -> None:
-    """확인창을 띄웁니다(kind: "edit"). 열려 있던 달력은 닫습니다."""
+    """확인창 열기 (달력은 닫음)."""
     _cal_close()
     st.session_state[_CONFIRM_KEY] = (kind, case_id)
 
@@ -787,14 +766,14 @@ def _close_confirm() -> None:
 
 
 def _on_confirm() -> None:
-    """확인창의 확인 버튼: 수정이면 EVENT_EDIT(case_id)을 app.py로 보냅니다."""
+    """확인창의 수정 버튼: EVENT_EDIT(case_id)."""
     kind, case_id = st.session_state.pop(_CONFIRM_KEY, (None, None))
     if kind == "edit" and case_id:
         _emit(EVENT_EDIT, case_id)
 
 
 def _on_search() -> None:
-    """현재 입력한 조건을 적용하고, 필터 칸은 기본값으로 되돌립니다."""
+    """검색 버튼: 입력한 조건을 적용하고 입력칸은 되돌린다."""
     state = st.session_state
     _cal_close()
     start, end = _pending_dates()
@@ -810,7 +789,7 @@ def _on_search() -> None:
     )
     state[_FILTER_VERSION_KEY] = state.get(_FILTER_VERSION_KEY, 0) + 1
     state.pop(_SELECTED_KEY, None)
-    exam_list.refresh_exams()  # 검색할 때는 최신 목록으로 다시 불러옵니다.
+    exam_list.refresh_exams()  # 검색할 때는 새로 조회
 
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
@@ -846,16 +825,13 @@ def _render_stats(exams: list[ExamRecord]) -> None:
 
 
 def _render_calendar() -> None:
-    """등록일 기간 선택 달력(Figma "검사일 · 기간 선택 달력"). 등록일 칸 바로 아래에 같은 폭으로 뜹니다.
-
-    날짜를 누를 때마다 화면이 다시 그려지고, 고르는 중인 기간은 _CAL_DRAFT_KEY에 있다가 적용을 눌러야 칸에 들어갑니다.
-    """
+    """등록일 기간 선택 달력 (등록일 칸 바로 아래)."""
     state = st.session_state
     start, end = state.get(_CAL_DRAFT_KEY) or _pending_dates()
     month = state.get(_CAL_MONTH_KEY) or _month_start(end or start)
     last = end or start
 
-    # 달력 바깥(화면 전체)을 덮는 투명 버튼: 바깥을 누르면 달력이 닫힙니다.
+    # 바깥을 누르면 닫히는 투명 덮개
     st.button("달력 닫기", key="pacs_list_cal_backdrop", on_click=_cal_close)
     with st.container(key="pacs_list_cal"):
         with st.container(key="pacs_list_cal_head", horizontal=True):
@@ -904,7 +880,7 @@ def _render_calendar() -> None:
 
 
 def _render_confirm(kind: str) -> None:
-    """화면 가운데 확인창(440 폭)과 뒤를 뿌옇게 덮는 배경. 배경·닫기·취소를 누르면 아무것도 하지 않고 닫힙니다."""
+    """수정 확인창. 바깥·닫기·취소는 그냥 닫는다."""
     title, lines, confirm_label = CONFIRM_TEXTS[kind]
     st.button("확인창 닫기", key="pacs_list_modal_backdrop", on_click=_close_confirm)
     with st.container(key=f"pacs_list_modal_{kind}"):
@@ -932,7 +908,7 @@ def _render_filters() -> None:
             )
         with st.container(key="pacs_list_field_dates"):
             _text("pacs_list_label_dates", "등록일")
-            # 등록일 칸: 누르면 아래에 기간 선택 달력이 열립니다(열려 있을 때 테두리를 진하게).
+            # 등록일 칸: 누르면 달력이 열림
             with st.container(key=f"pacs_list_dates_box_{'open' if is_calendar_open else 'closed'}"):
                 st.button(
                     _md(f"{start:%Y.%m.%d}  –  {end:%Y.%m.%d}"),
@@ -966,8 +942,8 @@ def _render_count(total: int, condition: SearchFilter) -> None:
 
 
 def _render_row(index: int, exam: ExamRecord, selected: bool) -> None:
-    """검사 한 줄. 선택된 줄은 key가 pacs_list_selrow_N이 되어 배경과 왼쪽 막대가 바뀝니다."""
-    time_text = exam.registered_at.astimezone(KST).strftime("%m.%d %H:%M")  # 등록 일시, 예: 11.22 10:38
+    """검사 한 줄 (선택된 줄은 key가 selrow)."""
+    time_text = exam.registered_at.astimezone(KST).strftime("%m.%d %H:%M")  # 예: 11.22 10:38
     with st.container(key=f"pacs_list_{'selrow' if selected else 'row'}_{index}"):
         _text(f"pacs_list_cname_{index}", exam.patient_name)
         _text(f"pacs_list_cmeta_{index}", _patient_meta(exam))
@@ -993,7 +969,7 @@ def _render_table(rows: list[ExamRecord], selected_id: str | None, load_failed: 
                 ("exam", "검사명"), ("time", "등록 시간 ↓"), ("status", "상태"),
             ):
                 _text(f"pacs_list_th_{name}", label)
-        # 줄 영역 높이(479)와 스크롤은 CSS로 정합니다. 화면 크기에 맞춰 함께 늘어나게 하기 위해서입니다.
+        # 줄 영역 높이와 스크롤은 CSS가 정한다
         with st.container(key="pacs_list_rows"):
             if load_failed or not rows:
                 _text("pacs_list_empty", MSG_LOAD_FAILED if load_failed else MSG_NO_RESULT, align="center")
@@ -1024,7 +1000,7 @@ def _render_detail(user: CurrentUser, exam: ExamRecord | None) -> None:
             _text(f"pacs_list_dlabel_{index}", label)
             _text(f"pacs_list_dvalue_{index}", value or "-")
 
-        # 수정 버튼은 등록 담당자에게만 보이고, 본인이 등록한 미배정 검사에서만 누를 수 있습니다(can_edit).
+        # 수정 버튼: 등록 담당자에게만, 누를 수 있는지는 can_edit
         if is_registrar(user):
             allowed = can_edit(user, exam)
             with st.container(key="pacs_list_edit"):
@@ -1034,7 +1010,7 @@ def _render_detail(user: CurrentUser, exam: ExamRecord | None) -> None:
                     width="stretch",
                     disabled=not allowed,
                     help=None if allowed else MSG_EDIT_NOT_ALLOWED,
-                    on_click=_ask_confirm,  # 확인창의 수정 버튼이 EVENT_EDIT(case_id)을 보냄
+                    on_click=_ask_confirm,
                     args=("edit", exam.case_id),
                 )
         with st.container(key="pacs_list_viewer"):
@@ -1045,7 +1021,7 @@ def _render_detail(user: CurrentUser, exam: ExamRecord | None) -> None:
 
 
 def render(user: CurrentUser) -> ExamListEvent | None:
-    """검사 목록 화면을 그립니다. 다른 화면으로 이동할 버튼이 눌리면 ExamListEvent를 돌려줍니다."""
+    """검사 목록 화면을 그린다. 화면 이동 버튼이 눌리면 ExamListEvent를 돌려준다."""
     st.html(_STYLE)
 
     notice = st.session_state.pop(_NOTICE_KEY, None)
@@ -1056,7 +1032,7 @@ def render(user: CurrentUser) -> ExamListEvent | None:
     condition = st.session_state.get(_APPLIED_FILTER_KEY) or default_filter()
     rows, search_failed = exam_list.search_exams(user, condition)  # 표: 검색 결과
 
-    # 선택한 검사가 결과에 없으면 첫 번째 검사를 선택합니다.
+    # 선택한 검사가 결과에 없으면 첫 번째를 선택
     selected_id = st.session_state.get(_SELECTED_KEY)
     if rows and selected_id not in {e.case_id for e in rows}:
         selected_id = rows[0].case_id
