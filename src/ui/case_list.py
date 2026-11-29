@@ -1,8 +1,10 @@
 """PACS 검사 목록 화면 (Figma 1440×960, key가 붙은 st.container + CSS 좌표).
 
 구성: 상태 카드, 검색 조건(환자·등록일·검사 장비·상태), 검사 표, 검사 상세 패널, 수정 확인창
-데이터: components.exam_list (최근 검사 = 상태 카드, 검색 결과 = 표)
+데이터: components.exam_list (검사 전체 = 상태 카드, 검색 결과 = 표)
 권한: 수정 버튼은 등록 담당자에게만 보이고, 본인이 등록한 미배정 검사에서만 누를 수 있다.
+내 담당 탭: 검토 담당자에게만 표 위에 [전체 | 내 담당] 탭이 보이고, 내 담당에는 자신에게 배정된 검사만 나온다.
+  처음에는 내 담당 탭, 등록일은 전체 기간(모든 검사)으로 열린다. 검색 조건은 두 탭에 함께 적용된다.
 
 app.py는 render(current_user)를 호출하고, 돌려받은 ExamListEvent로 화면을 옮긴다.
 - EVENT_OPEN_VIEWER(case_id): 영상 뷰어 / EVENT_EDIT(case_id): 검사 등록 화면의 수정 모드
@@ -31,7 +33,7 @@ from src.ui.components.exam_list import (
     default_filter,
 )
 from src.ui.components.exam_list import patient_meta as _patient_meta
-from src.ui.components.user import ROLE_REGISTRAR, CurrentUser
+from src.ui.components.user import ROLE_REGISTRAR, ROLE_REVIEWER, CurrentUser
 from src.ui.components.widgets import (
     CALENDAR_PRESETS,
     ICON_CALENDAR,
@@ -72,6 +74,14 @@ MSG_NO_RESULT = "조건에 맞는 검사가 없습니다. 검색 조건을 변�
 MSG_NO_SELECTION = "목록에서 검사를 선택하면 상세 정보가 표시됩니다."
 MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."
 MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 안전장치 (달력이 기간을 정렬함)
+MSG_NO_MINE = "배정된 검사가 없습니다."
+ALL_DATES_LABEL = "전체 기간"  # 등록일 기간 제한이 없을 때 표시
+
+# ── 탭 (검토 담당자만) ───────────────────────────────────────────────────────
+
+TAB_ALL = "all"
+TAB_MINE = "mine"
+TAB_LABELS = {TAB_ALL: "전체", TAB_MINE: "내 담당"}
 
 # ── 세션 상태 키 (_STATE_PREFIX로 시작하는 키는 reset_state가 지움) ──────────────
 
@@ -87,6 +97,8 @@ _CAL_DRAFT_KEY = "_pacs_list_cal_draft"
 _CAL_MONTH_KEY = "_pacs_list_cal_month"
 
 _CONFIRM_KEY = "_pacs_list_confirm"  # 수정 확인창: ("edit", case_id)
+_TAB_KEY = "_pacs_list_tab"  # 고른 탭 (검토 담당자만)
+_ALL_DATES_KEY = "_pacs_list_all_dates"  # 기본 등록일이 전체 기간인지 (검토 담당자면 True)
 
 # 확인창 문구: 제목, 안내 두 줄, 확인 버튼 글자
 CONFIRM_TEXTS = {
@@ -119,6 +131,11 @@ def reset_state() -> None:
 
 def is_registrar(user: CurrentUser) -> bool:
     return user.role == ROLE_REGISTRAR
+
+
+def is_reviewer(user: CurrentUser) -> bool:
+    """검토 담당자면 [전체 | 내 담당] 탭을 보여 준다."""
+    return user.role == ROLE_REVIEWER
 
 
 def can_edit(user: CurrentUser, exam: ExamRecord) -> bool:
@@ -506,6 +523,27 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   left:calc(32 * var(--u)); right:calc(372 * var(--u)); top:calc(328 * var(--u)); height:calc(520 * var(--u));
   width:auto !important; background:#fff; border:1px solid #dedede; border-radius:calc(7 * var(--u)); overflow:hidden;
 }
+/* 탭 줄 (검토 담당자만, 검토 배정 화면과 같은 모양): 탭 78×42, 고른 탭은 굵은 글자 + 아래 2px 막대 */
+.st-key-pacs_list_tabbar { position:relative; flex:0 0 auto; height:calc(42 * var(--u)); }
+[class*="st-key-pacs_list_tab_"] { position:absolute !important; top:0; width:calc(78 * var(--u)) !important; height:calc(42 * var(--u)); }
+:is(.st-key-pacs_list_tab_on_all, .st-key-pacs_list_tab_off_all) { left:0; }
+:is(.st-key-pacs_list_tab_on_mine, .st-key-pacs_list_tab_off_mine) { left:calc(81 * var(--u)); }
+[class*="st-key-pacs_list_tab_"] :is([data-testid="stElementContainer"], [data-testid="stButton"]) { width:100% !important; height:100% !important; }
+[class*="st-key-pacs_list_tab_"] button {
+  width:100% !important; height:100% !important; min-height:0 !important; padding:0 !important;
+  border:0 !important; border-radius:0 !important; background:transparent !important; box-shadow:none !important; cursor:pointer;
+}
+[class*="st-key-pacs_list_tab_"] button p {
+  font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important; color:#757575 !important; white-space:pre;
+}
+[class*="st-key-pacs_list_tab_on_"] button p { color:#212121 !important; font-weight:700 !important; }
+[class*="st-key-pacs_list_tab_on_"]::after {
+  content:''; position:absolute; left:calc(1 * var(--u)); right:calc(-1 * var(--u)); bottom:calc(-1 * var(--u)); height:2px; background:#292929; z-index:1;
+}
+/* 탭이 있으면 줄 영역이 탭 높이(42)만큼 짧아진다 */
+.st-key-pacs_list_table:has(.st-key-pacs_list_tabbar) :is(.st-key-pacs_list_rows, .st-key-pacs_list_empty) {
+  height:calc(437 * var(--u)) !important;
+}
 .st-key-pacs_list_thead { position:relative; flex:0 0 auto; height:calc(39 * var(--u)); background:#f8f8f8; }
 [class*="st-key-pacs_list_th_"] {
   top:calc(11 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#6d6d6d;
@@ -677,6 +715,28 @@ def _select(case_id: str) -> None:
     st.session_state[_SELECTED_KEY] = case_id
 
 
+def _default_condition() -> SearchFilter:
+    """기본 검색 조건: 검토 담당자는 전체 기간(모든 검사), 그 외는 최근 7일."""
+    return default_filter(all_dates=bool(st.session_state.get(_ALL_DATES_KEY)))
+
+
+def _current_tab(user: CurrentUser) -> str | None:
+    """고른 탭. 검토 담당자가 아니면 None(탭 없음), 처음에는 내 담당."""
+    if not is_reviewer(user):
+        return None
+    tab = st.session_state.get(_TAB_KEY)
+    return tab if tab in TAB_LABELS else TAB_MINE
+
+
+def _switch_tab(tab: str) -> None:
+    st.session_state[_TAB_KEY] = tab
+    st.session_state.pop(_SELECTED_KEY, None)
+
+
+def _dates_text(start: date | None, end: date | None, sep: str = " – ") -> str:
+    return f"{start:%Y.%m.%d}{sep}{end:%Y.%m.%d}" if start and end else ALL_DATES_LABEL
+
+
 def _filter_key(name: str) -> str:
     # 검색 후 입력칸을 비우려고 key에 버전 번호를 붙인다
     return f"_pacs_list_{name}_{st.session_state.get(_FILTER_VERSION_KEY, 0)}"
@@ -694,12 +754,12 @@ def _normalize_dates(value: object) -> tuple[date, date] | None:
     return None
 
 
-def _pending_dates() -> tuple[date, date]:
-    """검색 전 등록일 칸의 기간 (없으면 최근 7일)."""
+def _pending_dates() -> tuple[date | None, date | None]:
+    """검색 전 등록일 칸의 기간 (고르지 않았으면 기본 조건: 최근 7일 또는 전체 기간 (None, None))."""
     dates = _normalize_dates(st.session_state.get(_filter_key("dates")))
     if dates:
         return dates
-    defaults = default_filter()
+    defaults = _default_condition()
     return defaults.start, defaults.end
 
 
@@ -712,7 +772,7 @@ def _cal_toggle() -> None:
     start, end = _pending_dates()
     state[_CAL_OPEN_KEY] = True
     state[_CAL_DRAFT_KEY] = (start, end)
-    state[_CAL_MONTH_KEY] = _month_start(end)
+    state[_CAL_MONTH_KEY] = _month_start(end or _today())
 
 
 def _cal_close() -> None:
@@ -724,8 +784,8 @@ def _cal_close() -> None:
 def _cal_pick(day: date) -> None:
     """첫 번째 누른 날은 시작일, 두 번째는 종료일."""
     state = st.session_state
-    start, end = state.get(_CAL_DRAFT_KEY) or (day, day)
-    if end is not None:
+    start, end = state.get(_CAL_DRAFT_KEY) or (None, None)
+    if start is None or end is not None:
         state[_CAL_DRAFT_KEY] = (day, None)  # 새로 고르기 시작
     elif day < start:
         state[_CAL_DRAFT_KEY] = (day, start)
@@ -749,7 +809,7 @@ def _cal_apply() -> None:
     """고른 기간을 등록일 칸에 넣고 달력을 닫는다 (검색은 검색 버튼에서)."""
     state = st.session_state
     draft = state.get(_CAL_DRAFT_KEY)
-    if draft:
+    if draft and draft[0] is not None:  # 날짜를 고르지 않았으면 그대로 둔다
         start, end = draft
         state[_filter_key("dates")] = (start, end or start)
     _cal_close()
@@ -777,7 +837,7 @@ def _on_search() -> None:
     state = st.session_state
     _cal_close()
     start, end = _pending_dates()
-    if start > end:
+    if start is not None and end is not None and start > end:
         state[_NOTICE_KEY] = MSG_INVALID_DATES
         return
     state[_APPLIED_FILTER_KEY] = SearchFilter(
@@ -828,7 +888,7 @@ def _render_calendar() -> None:
     """등록일 기간 선택 달력 (등록일 칸 바로 아래)."""
     state = st.session_state
     start, end = state.get(_CAL_DRAFT_KEY) or _pending_dates()
-    month = state.get(_CAL_MONTH_KEY) or _month_start(end or start)
+    month = state.get(_CAL_MONTH_KEY) or _month_start(end or start or _today())
     last = end or start
 
     # 바깥을 누르면 닫히는 투명 덮개
@@ -871,7 +931,9 @@ def _render_calendar() -> None:
                             st.button(str(day.day), key=f"pacs_list_cal_pick_{day:%Y%m%d}", on_click=_cal_pick, args=(day,))
         _text("pacs_list_cal_rule_bottom", " ")
         with st.container(key="pacs_list_cal_foot", horizontal=True):
-            if end is None or end == start:
+            if start is None:
+                summary = f"{ALL_DATES_LABEL} · 날짜를 선택하세요"
+            elif end is None or end == start:
                 summary = f"{start:%Y.%m.%d} 선택"
             else:
                 summary = f"{start:%Y.%m.%d} – {last:%Y.%m.%d} 선택 · {(last - start).days + 1}일"
@@ -911,7 +973,7 @@ def _render_filters() -> None:
             # 등록일 칸: 누르면 달력이 열림
             with st.container(key=f"pacs_list_dates_box_{'open' if is_calendar_open else 'closed'}"):
                 st.button(
-                    _md(f"{start:%Y.%m.%d}  –  {end:%Y.%m.%d}"),
+                    _md(_dates_text(start, end, "  –  ")),
                     key="pacs_list_dates_button",
                     width="stretch",
                     on_click=_cal_toggle,
@@ -929,7 +991,7 @@ def _render_filters() -> None:
 
 
 def _render_count(total: int, condition: SearchFilter) -> None:
-    parts = [f"{condition.start:%Y.%m.%d} – {condition.end:%Y.%m.%d}"]
+    parts = [_dates_text(condition.start, condition.end)]
     if condition.query:
         parts.append(f"‘{condition.query}’")
     if condition.modality != ALL:
@@ -961,8 +1023,19 @@ def _render_row(index: int, exam: ExamRecord, selected: bool) -> None:
         )
 
 
-def _render_table(rows: list[ExamRecord], selected_id: str | None, load_failed: bool) -> None:
+def _render_table(
+    rows: list[ExamRecord], selected_id: str | None, empty_message: str,
+    tab: str | None = None, tab_counts: dict[str, int] | None = None,
+) -> None:
     with st.container(key="pacs_list_table"):
+        if tab is not None:  # 검토 담당자만: [전체 | 내 담당] 탭
+            with st.container(key="pacs_list_tabbar"):
+                for name, label in TAB_LABELS.items():
+                    with st.container(key=f"pacs_list_tab_{'on' if name == tab else 'off'}_{name}"):
+                        st.button(
+                            f"{label}  {(tab_counts or {}).get(name, 0)}", key=f"pacs_list_tabbtn_{name}",
+                            on_click=_switch_tab, args=(name,),
+                        )
         with st.container(key="pacs_list_thead"):
             for name, label in (
                 ("name", "환자명"), ("pid", "환자 ID"), ("mod", "장비"),
@@ -971,8 +1044,8 @@ def _render_table(rows: list[ExamRecord], selected_id: str | None, load_failed: 
                 _text(f"pacs_list_th_{name}", label)
         # 줄 영역 높이와 스크롤은 CSS가 정한다
         with st.container(key="pacs_list_rows"):
-            if load_failed or not rows:
-                _text("pacs_list_empty", MSG_LOAD_FAILED if load_failed else MSG_NO_RESULT, align="center")
+            if not rows:
+                _text("pacs_list_empty", empty_message, align="center")
                 return
             for index, exam in enumerate(rows):
                 _render_row(index, exam, exam.case_id == selected_id)
@@ -1028,9 +1101,21 @@ def render(user: CurrentUser) -> ExamListEvent | None:
     if notice:
         st.toast(notice)
 
-    exams, _ = exam_list.get_exams(user)  # 상태 카드: 최근 검사 전체
-    condition = st.session_state.get(_APPLIED_FILTER_KEY) or default_filter()
-    rows, search_failed = exam_list.search_exams(user, condition)  # 표: 검색 결과
+    st.session_state[_ALL_DATES_KEY] = is_reviewer(user)
+    exams, _ = exam_list.get_exams(user)  # 상태 카드: 검사 전체 (두 탭 같음)
+    condition = st.session_state.get(_APPLIED_FILTER_KEY) or _default_condition()
+    found, search_failed = exam_list.search_exams(user, condition)  # 표: 검색 결과
+
+    # 탭 (검토 담당자만): 검색 결과 중 내 담당만 거른다
+    tab = _current_tab(user)
+    mine = exam_list.assigned_to(user, found) if tab else []
+    rows = mine if tab == TAB_MINE else found
+    if search_failed:
+        empty_message = MSG_LOAD_FAILED
+    elif tab == TAB_MINE and condition == _default_condition():
+        empty_message = MSG_NO_MINE
+    else:
+        empty_message = MSG_NO_RESULT
 
     # 선택한 검사가 결과에 없으면 첫 번째를 선택
     selected_id = st.session_state.get(_SELECTED_KEY)
@@ -1045,7 +1130,7 @@ def render(user: CurrentUser) -> ExamListEvent | None:
             _render_stats(exams)
             _render_filters()
             _render_count(len(rows), condition)
-            _render_table(rows, selected_id, search_failed)
+            _render_table(rows, selected_id, empty_message, tab, {TAB_ALL: len(found), TAB_MINE: len(mine)})
             _render_detail(user, selected)
         confirm = st.session_state.get(_CONFIRM_KEY)
         if confirm and confirm[0] in CONFIRM_TEXTS:

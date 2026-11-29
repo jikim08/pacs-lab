@@ -1,7 +1,9 @@
 """검사 목록 데이터 (검사 목록·검토 배정 화면이 함께 쓴다).
 
-- get_exams: 최근 검사 전체 (상태 카드·업무 현황용) ← services.case.get_case_list
+- get_exams: 검사 전체 (상태 카드·업무 현황용) ← services.case.get_case_list
 - search_exams: 검색 조건에 맞는 검사 (표용) ← services.case.search_case_list
+- assigned_to: 그중 이 사용자에게 배정된 검사 (검사 목록의 내 담당 탭)
+불러오는 건수 제한은 두지 않는다.
 서비스 결과를 화면용 ExamRecord로 바꾸고 세션에 잠시 저장(캐시)한다.
 검사 등록·수정·배정 뒤에는 refresh_exams()로 다음 화면 표시 때 새로 불러오게 한다.
 """
@@ -31,7 +33,8 @@ STATUS_OPTIONS = (STATUS_UNASSIGNED, STATUS_ASSIGNED, STATUS_REVIEWING, STATUS_D
 ALL = "전체"  # 검색 조건: 전체
 DEFAULT_RANGE_DAYS = 7  # 등록일 검색 기본값: 오늘을 포함한 최근 7일
 EXAM_CACHE_SECONDS = 30  # 이 시간(초) 안에는 목록을 다시 불러오지 않는다
-CASE_LIST_LIMIT = 50  # 한 번에 불러오는 검사 수 (등록 최신순)
+# 건수 제한 없음: 팀원 함수가 limit을 꼭 받으므로 Firestore가 받는 가장 큰 값(int32 최댓값)을 넘긴다
+NO_LIMIT = 2**31 - 1
 
 MSG_LOAD_FAILED = "검사 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
 
@@ -62,8 +65,8 @@ class ExamRecord:
 @dataclass(frozen=True)
 class SearchFilter:
     query: str  # 환자명·환자 ID·케이스 ID 검색어
-    start: date  # 등록일 시작 (포함)
-    end: date  # 등록일 끝 (포함)
+    start: date | None  # 등록일 시작 (포함). None이면 기간 제한 없음
+    end: date | None  # 등록일 끝 (포함). None이면 기간 제한 없음
     modality: str  # 검사 장비 또는 ALL
     status: str  # 상태 또는 ALL
 
@@ -71,14 +74,14 @@ class SearchFilter:
 # ── 불러오기 ─────────────────────────────────────────────────────────────────
 
 def load_exams(user: CurrentUser) -> list[ExamRecord]:
-    """최근 검사를 불러와 ExamRecord로 바꾼다 (services.case.get_case_list, 케이스마다 patient·department 포함).
+    """검사 전체를 불러와 ExamRecord로 바꾼다 (services.case.get_case_list, 케이스마다 patient·department 포함).
 
     조회 실패는 그대로 올리고(get_exams가 처리), 값이 잘못된 케이스는 그 건만 빼고 로그를 남긴다.
     """
     # 함수 안에서 불러와, Firebase 설정이 없어도 이 파일을 불러올 수 있게 한다.
     from src.services.case import get_case_list
 
-    return _to_exams(user, get_case_list(user.uid, limit=CASE_LIST_LIMIT))
+    return _to_exams(user, get_case_list(user.uid, limit=NO_LIMIT))
 
 
 def _to_exams(user: CurrentUser, cases: list[dict]) -> list[ExamRecord]:
@@ -185,10 +188,17 @@ def refresh_exams() -> None:
 
 # ── 검색 ─────────────────────────────────────────────────────────────────────
 
-def default_filter() -> SearchFilter:
-    """기본 검색 조건: 최근 7일, 전체."""
+def default_filter(all_dates: bool = False) -> SearchFilter:
+    """기본 검색 조건: 최근 7일, 전체. all_dates면 기간 제한도 없음(모든 검사)."""
+    if all_dates:
+        return SearchFilter("", None, None, ALL, ALL)
     end = today()
     return SearchFilter("", end - timedelta(days=DEFAULT_RANGE_DAYS - 1), end, ALL, ALL)
+
+
+def assigned_to(user: CurrentUser, exams: list[ExamRecord]) -> list[ExamRecord]:
+    """이 사용자에게 배정된 검사만 (배정 완료·검토 중·검토 완료, 순서 유지)."""
+    return [exam for exam in exams if exam.assignee_uid == user.uid]
 
 
 def search_exams(user: CurrentUser, condition: SearchFilter) -> tuple[list[ExamRecord], bool]:
@@ -224,7 +234,7 @@ def _search(user: CurrentUser, condition: SearchFilter) -> list[ExamRecord]:
         exam_type=None if condition.modality == ALL else condition.modality,
         start_date=condition.start,
         end_date=condition.end,
-        limit=CASE_LIST_LIMIT,
+        limit=NO_LIMIT,
     )
     return _to_exams(user, cases)
 
