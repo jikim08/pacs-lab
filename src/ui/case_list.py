@@ -10,11 +10,9 @@ app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``ExamListEv
 - EVENT_EDIT(case_id): 검사 등록 화면의 수정 모드로 이동합니다(case_register.start_edit 참고).
 
 app.py에서 함께 쓰는 함수:
-- ``current_user_from_profile(profile)``: ``session.get_current_user()``가 돌려준 사용자 정보(dict)를 ``render``에 넘길
-  CurrentUser로 바꿉니다. 화면을 그릴 때마다 session.get_current_user()로 다시 확인한 값을 넘기면
-  토큰 만료·사용자 삭제 시 로그인 화면으로 돌려보낼 수 있습니다.
-- ``refresh_exams()``: 검사 등록·수정·배정 후 호출. 다음 화면 표시 때 목록을 새로 불러옵니다.
-- ``reset_state()``: 이 화면이 세션에 저장한 검색 조건·선택·목록 캐시만 지웁니다. 이 화면만 처음 상태로 돌리고 싶을 때 씁니다.
+- ``components.user.current_user_from_profile(profile)``: 로그인 사용자 정보를 render에 넘길 CurrentUser로 바꿉니다.
+- ``components.exam_list.refresh_exams()``: 검사 등록·수정·배정 후 호출. 다음 화면 표시 때 목록을 새로 불러옵니다.
+- ``reset_state()``: 이 화면이 세션에 저장한 검색 조건·선택·목록 캐시를 지웁니다.
 
 상단 바와 로그아웃은 공통 레이아웃(components.layout)이 맡습니다. 로그아웃 때 session.logout()이 세션 값을
 모두 지우므로 이 화면의 값도 함께 지워집니다.
@@ -22,63 +20,65 @@ app.py에서 함께 쓰는 함수:
 
 from __future__ import annotations
 
-import base64
-import calendar
-import logging
-import re
-import time
-from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 
 import streamlit as st
 
-_logger = logging.getLogger(__name__)
-
-# 한국 시간(UTC+9). 서버 시간이 UTC여도 화면에는 한국 시간을 표시합니다. 한국은 서머타임이 없습니다.
-KST = timezone(timedelta(hours=9), "KST")
+from src.ui.components import exam_list
+from src.ui.components.exam_list import (
+    ALL,
+    MSG_LOAD_FAILED,
+    STATUS_ASSIGNED,
+    STATUS_DONE,
+    STATUS_OPTIONS,
+    STATUS_REVIEWING,
+    STATUS_UNASSIGNED,
+    ExamRecord,
+    SearchFilter,
+    default_filter,
+)
+from src.ui.components.exam_list import patient_meta as _patient_meta
+from src.ui.components.user import ROLE_REGISTRAR, CurrentUser
+from src.ui.components.widgets import (
+    CALENDAR_PRESETS,
+    ICON_CALENDAR,
+    ICON_CLOSE,
+    ICON_MONTH_NEXT,
+    ICON_MONTH_PREV,
+    ICON_SEARCH_BUTTON,
+    ICON_SEARCH_FIELD,
+    KST,
+    STROKE,
+    WEEKDAY_LABELS,
+)
+from src.ui.components.widgets import calendar_weeks as _calendar_weeks
+from src.ui.components.widgets import css_icon as _css_icon
+from src.ui.components.widgets import md as _md
+from src.ui.components.widgets import month_start as _month_start
+from src.ui.components.widgets import preset_range as _preset_range
+from src.ui.components.widgets import shift_month as _shift_month
+from src.ui.components.widgets import svg as _svg
+from src.ui.components.widgets import text as _text
+from src.ui.components.widgets import today as _today
 
 # ── 업무 규칙 ────────────────────────────────────────────────────────────────
-
-# 검사 상태 4가지. DB(cases.status)에 저장된 값 그대로이며 models.py의 CaseStatus와 같은 글자다.
-STATUS_UNASSIGNED = "미배정"  # 등록됐지만 업무 담당자가 아직 검토 담당자를 배정하지 않음
-STATUS_ASSIGNED = "배정 완료"  # 검토 담당자가 배정됐지만 아직 검토를 시작하지 않음
-STATUS_REVIEWING = "검토 중"  # 검토 담당자가 "검토 시작"을 누름. 저장만 하고 나가도 검토 완료 전까지 유지
-STATUS_DONE = "검토 완료"  # 검토 담당자가 "검토 완료"를 누름
-STATUS_OPTIONS = (STATUS_UNASSIGNED, STATUS_ASSIGNED, STATUS_REVIEWING, STATUS_DONE)
 
 # 수정할 수 있는 상태입니다. 미배정 검사만 수정할 수 있고, 검토 담당자가 배정된 뒤
 # (배정 완료·검토 중·검토 완료)에는 수정할 수 없습니다.
 EDITABLE_STATUSES = frozenset({STATUS_UNASSIGNED})
 
-# 등록 담당자 역할 (Firestore users 문서의 role 값, models.py의 UserRole과 같은 글자)
-ROLE_REGISTRAR = "REGISTRAR"  # 등록 담당자
-
-
 MODALITY_OPTIONS = ("CT", "MR", "CR", "US")
-ALL = "전체"
-DEFAULT_RANGE_DAYS = 7  # 등록일 검색 기본값: 오늘을 포함한 최근 7일
-
-# 같은 사용자 화면에서 이 시간(초) 안에는 검사 목록을 다시 불러오지 않습니다.
-# 줄 선택처럼 화면이 다시 그려질 때마다 서버(Firestore)를 조회하지 않기 위해서입니다.
-EXAM_CACHE_SECONDS = 30
-
-# 백엔드에서 한 번에 불러오는 검사 수(등록 최신순). 검색은 불러온 검사 안에서 합니다.
-CASE_LIST_LIMIT = 50
 
 # ── 화면 이동 이벤트 (render가 돌려주는 ExamListEvent.kind / target 값) ─────────────
 
 EVENT_OPEN_VIEWER = "open_viewer"  # 영상 뷰어 버튼 (case_id 포함)
 EVENT_EDIT = "edit"  # 수정 확인창의 수정 버튼 (case_id 포함)
-# 다른 화면으로 이동(target 포함). 이 화면은 보내지 않고, 검사 등록 화면의 취소 버튼이 같은 값을 씁니다.
-# 왼쪽 메뉴 이동은 components.layout.render가 돌려주는 화면 이름으로 app.py가 처리합니다.
-EVENT_NAVIGATE = "navigate"
 
 # ── 안내 문구 (디자인 확정 전 임시 문구) ──────────────────────────────────────────
 
 MSG_NO_RESULT = "조건에 맞는 검사가 없습니다. 검색 조건을 변경해 보세요."
 MSG_NO_SELECTION = "목록에서 검사를 선택하면 상세 정보가 표시됩니다."
-MSG_LOAD_FAILED = "검사 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요."
 MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."
 MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 달력이 기간을 자동 정렬해서 보통은 나오지 않음(안전장치)
 
@@ -86,7 +86,6 @@ MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니
 # 이 화면이 세션에 저장하는 값은 모두 _STATE_PREFIX로 시작합니다(reset_state가 이 이름으로 한꺼번에 지움).
 
 _STATE_PREFIX = "_pacs_list_"
-_EXAMS_CACHE_KEY = "_pacs_list_exams_cache"
 _APPLIED_FILTER_KEY = "_pacs_list_applied_filter"
 _FILTER_VERSION_KEY = "_pacs_list_filter_version"
 _SELECTED_KEY = "_pacs_list_selected_case"
@@ -109,51 +108,8 @@ CONFIRM_TEXTS = {
     ),
 }
 
-# 등록일 달력의 빠른 기간 버튼: (key 이름, 표시 글자, 오늘을 포함한 일수)
-CALENDAR_PRESETS = (("today", "오늘", 1), ("week", "최근 7일", 7), ("month", "최근 30일", 30))
-WEEKDAY_LABELS = ("일", "월", "화", "수", "목", "금", "토")
-
 
 # ── 데이터 형식 ──────────────────────────────────────────────────────────────
-
-@dataclass(frozen=True)
-class CurrentUser:
-    """화면에 필요한 로그인 사용자 정보."""
-
-    uid: str
-    role: str  # REGISTRAR | REVIEWER | ADMIN (대문자, 로그인 화면에서 확인된 값)
-    name: str  # 비어 있으면 상단 바(components.layout)가 기본 이름을 표시합니다.
-    department_id: str = ""  # 소속 진료과 ID(users 문서의 department_id). 화면에는 표시하지 않고 검사 등록 저장에 씁니다.
-
-
-@dataclass(frozen=True)
-class ExamRecord:
-    """검사 목록 한 줄과 상세 패널에 표시할 정보."""
-
-    case_id: str
-    accession_no: str  # 접수번호. 팀 데이터에 없어 case_id와 같은 값(지금 화면에서는 쓰지 않음)
-    patient_id: str
-    patient_name: str
-    patient_sex: str  # "남" / "여" / "" (알 수 없음)
-    patient_age: int | None
-    modality: str  # 검사 장비(백엔드 exam_type). CT, MR, CR, US ...
-    exam_name: str  # 검사명(백엔드 exam_info)
-    exam_at: datetime | None  # 검사 시각(백엔드 exam_at). 상세 패널의 검사일시에만 표시. 아직 저장되지 않으면 "-"
-    registered_at: datetime  # 등록 시각(백엔드 created_at). 목록의 시간 표시·정렬·기간 검색 기준입니다.
-    status: str  # STATUS_OPTIONS 중 하나
-    department: str  # 진료과 이름(departments 문서의 name). 없으면 ""
-    created_by: str  # 등록자 UID
-    assignee_uid: str | None = None  # 배정된 검토 담당자 UID. 배정 정보가 없으면 None
-
-
-@dataclass(frozen=True)
-class SearchFilter:
-    query: str
-    start: date
-    end: date
-    modality: str
-    status: str
-
 
 @dataclass(frozen=True)
 class ExamListEvent:
@@ -163,242 +119,14 @@ class ExamListEvent:
     case_id: str | None = None
 
 
-# ── 로그인 사용자 ────────────────────────────────────────────────────────────
-
-def _clean(value: object) -> str:
-    """None은 빈 칸으로, 나머지는 앞뒤 공백을 지운 글자로 바꿉니다."""
-    return "" if value is None else str(value).strip()
-
-def current_user_from_profile(profile: Mapping[str, object]) -> CurrentUser:
-    """로그인으로 확인된 사용자 정보(dict)를 이 화면의 CurrentUser로 바꿉니다(app.py에서 호출).
-
-    profile에는 session.get_current_user()가 돌려준 사용자 정보(models.py의 User 형식)를 넣습니다.
-    받은 값만 정리하고 데이터베이스는 조회하지 않습니다.
-    - uid, role: 꼭 필요합니다. 비어 있으면 ValueError를 내므로, app.py는 로그인 화면으로 돌려보내면 됩니다.
-    - role: 앞뒤 공백을 지우고 대문자로 맞춥니다.
-    - name: 없으면 빈 칸으로 두고, 상단 바가 기본 이름을 표시합니다.
-    - department_id: 소속 진료과 ID. 없으면(None 포함) 빈 칸입니다.
-    """
-    uid = _clean(profile.get("uid"))
-    role = _clean(profile.get("role")).upper()
-    if not uid or not role:
-        raise ValueError("로그인 사용자 정보에 uid와 role이 모두 있어야 합니다.")
-    return CurrentUser(
-        uid=uid,
-        role=role,
-        name=_clean(profile.get("name")),
-        department_id=_clean(profile.get("department_id")),
-    )
-
-
-# ── 데이터 불러오기 ──────────────────────────────────────────────────────────
-
-def load_exams(user: CurrentUser) -> list[ExamRecord]:
-    """로그인 사용자가 볼 수 있는 검사 목록을 백엔드에서 불러와 화면용 ExamRecord로 바꿉니다.
-
-    1. 케이스 목록: services.case.get_case_list(uid, limit). 안에서 조회 권한(require_case_read)을 검사합니다.
-    2. 환자·진료과 정보: repositories.patient.get_patient, repositories.department.get_department.
-       같은 환자·진료과는 한 번만 조회합니다.
-    3. 담당자 배정: repositories.review.get_case_assignment.
-
-    목록 조회가 실패하면 오류를 그대로 올려 화면에 불러오기 실패 문구가 나오게 합니다(_get_exams가 처리).
-    케이스 한 건의 값이 잘못되어 바꿀 수 없으면 그 건만 빼고 로그를 남깁니다.
-    """
-    # 함수 안에서 불러와, Firebase 설정이 없어도 이 파일을 불러올 수 있게 합니다(login.py와 같은 방식).
-    from src.repositories.department import get_department
-    from src.repositories.patient import get_patient
-    from src.services.case import get_case_list
-
-    cases = get_case_list(user.uid, limit=CASE_LIST_LIMIT)
-    patients = _lookup_each(get_patient, (case.get("patient_id") for case in cases))
-    departments = _lookup_each(get_department, (case.get("department_id") for case in cases))
-    assignees = _load_assignees([_clean(case.get("case_id")) for case in cases])
-
-    exams = []
-    for case in cases:
-        try:
-            exams.append(_exam_from_case(
-                case,
-                patient=patients.get(_clean(case.get("patient_id"))),
-                department=departments.get(_clean(case.get("department_id"))),
-                assignee_uid=assignees.get(_clean(case.get("case_id"))),
-            ))
-        except ValueError:
-            _logger.warning("검사 목록에서 제외한 케이스: %s", case.get("case_id"), exc_info=True)
-    return exams
-
-
-def _lookup_each(
-    fetch: Callable[[str], Mapping[str, object] | None], ids: Iterable[object]
-) -> dict[str, Mapping[str, object] | None]:
-    """ID마다 fetch(id)를 한 번씩만 불러 {ID: 결과} 사전을 만듭니다. 빈 ID는 건너뜁니다."""
-    found: dict[str, Mapping[str, object] | None] = {}
-    for raw_id in ids:
-        item_id = _clean(raw_id)
-        if item_id and item_id not in found:
-            found[item_id] = fetch(item_id)
-    return found
-
-
-def _load_assignees(case_ids: list[str]) -> dict[str, str | None]:
-    """케이스마다 배정된 검토 담당자 UID를 조회합니다."""
-    from src.repositories.review import get_case_assignment
-
-    assignees: dict[str, str | None] = {}
-    for case_id in case_ids:
-        if not case_id:
-            continue
-        assignees[case_id] = _assignee_uid(get_case_assignment(case_id))
-    return assignees
-
-
-def _assignee_uid(assignment: Mapping[str, object] | None) -> str | None:
-    """배정 문서에서 담당자 UID를 꺼냅니다. 조회 전용(READ_ONLY) 권한은 배정으로 보지 않습니다.
-
-    필드 이름은 팀에서 확정 전이라 models.py의 user_id와 설계 문서의 user_uid를 모두 읽습니다.
-    """
-    if not assignment:
-        return None
-    if _clean(assignment.get("access_type")).upper() not in ("", "ASSIGNED"):
-        return None
-    return _clean(assignment.get("user_id") or assignment.get("user_uid")) or None
-
-
-_SEX_LABELS = {"M": "남", "MALE": "남", "남": "남", "남성": "남", "F": "여", "FEMALE": "여", "여": "여", "여성": "여"}
-
-
-def _exam_from_case(
-    case: Mapping[str, object],
-    patient: Mapping[str, object] | None,
-    department: Mapping[str, object] | None,
-    assignee_uid: str | None,
-) -> ExamRecord:
-    """백엔드 케이스 문서 1건과 환자·진료과·담당자 정보를 화면 한 줄(ExamRecord)로 바꿉니다.
-
-    케이스 ID, 등록 시각, 상태를 알 수 없으면 ValueError를 냅니다(load_exams가 그 건만 제외).
-    """
-    case_id = _clean(case.get("case_id"))
-    registered_at = _to_datetime(case.get("created_at"))
-    if not case_id or registered_at is None:
-        raise ValueError("케이스 ID 또는 등록 시각(created_at)이 없습니다.")
-    status = _clean(case.get("status"))
-    if status not in STATUS_OPTIONS:
-        raise ValueError(f"알 수 없는 상태 값입니다: {status!r}")
-    patient = patient or {}
-    department = department or {}
-    return ExamRecord(
-        case_id=case_id,
-        accession_no=_clean(case.get("accession_no")) or case_id,
-        patient_id=_clean(case.get("patient_id")),
-        patient_name=_clean(patient.get("name")) or "-",
-        patient_sex=_SEX_LABELS.get(_clean(patient.get("sex")).upper(), ""),
-        patient_age=_age(patient.get("birth_date")),
-        modality=_clean(case.get("exam_type")),
-        exam_name=_clean(case.get("exam_info")),
-        exam_at=_to_datetime(case.get("exam_at")),
-        registered_at=registered_at,
-        status=status,
-        department=_clean(department.get("name")),
-        created_by=_clean(case.get("created_by")),
-        assignee_uid=assignee_uid,
-    )
-
-
-def _to_datetime(value: object) -> datetime | None:
-    """Firestore 시각 값을 시간대가 있는 datetime으로 바꿉니다. 없거나 알 수 없는 형식이면 None입니다.
-
-    시간대가 없는 값은 한국 시간으로 봅니다. ISO 형식 글자("2026-11-20T10:38:00")도 받습니다.
-    """
-    if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(value.strip())
-        except ValueError:
-            return None
-    if not isinstance(value, datetime):
-        return None
-    return value if value.tzinfo is not None else value.replace(tzinfo=KST)
-
-
-def _age(birth_date: object) -> int | None:
-    """생년월일("YYYY-MM-DD" 또는 날짜 값)로 오늘(한국 시간) 기준 만 나이를 계산합니다. 알 수 없으면 None입니다."""
-    if isinstance(birth_date, datetime):
-        born = birth_date.date()
-    elif isinstance(birth_date, date):
-        born = birth_date
-    else:
-        try:
-            born = date.fromisoformat(_clean(birth_date))
-        except ValueError:
-            return None
-    today = _today()
-    age = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
-    return age if age >= 0 else None
-
-
-def _get_exams(user: CurrentUser) -> tuple[list[ExamRecord], bool]:
-    """세션 캐시를 거쳐 검사 목록을 가져옵니다. (목록, 불러오기 실패 여부)를 돌려줍니다.
-
-    캐시는 사용자 세션마다 따로 저장되고, 저장한 사용자의 UID가 다르면 쓰지 않으므로
-    다른 사용자의 목록과 섞이지 않습니다. 불러오기에 실패하면 캐시에 남기지 않아 다음 화면 표시 때 다시 시도합니다.
-    """
-    cached = st.session_state.get(_EXAMS_CACHE_KEY)
-    now = time.monotonic()
-    if cached is not None and cached[0] == user.uid and now - cached[1] < EXAM_CACHE_SECONDS:
-        return cached[2], False
-    try:
-        exams = load_exams(user)
-    except Exception:
-        _logger.exception("검사 목록 불러오기 실패")
-        return [], True
-    st.session_state[_EXAMS_CACHE_KEY] = (user.uid, now, exams)
-    return exams, False
-
-
-def refresh_exams() -> None:
-    """저장해 둔 검사 목록을 지워, 다음 화면 표시 때 새로 불러오게 합니다(등록·수정·배정 후 호출)."""
-    st.session_state.pop(_EXAMS_CACHE_KEY, None)
-
-
 def reset_state() -> None:
-    """이 화면이 세션에 저장한 값(검색 조건, 선택, 필터 칸, 목록 캐시 등)만 지웁니다."""
+    """이 화면이 세션에 저장한 값(검색 조건, 선택, 필터 칸)과 검사 목록 캐시를 지웁니다."""
     for key in [k for k in st.session_state.keys() if str(k).startswith(_STATE_PREFIX)]:
         del st.session_state[key]
+    exam_list.refresh_exams()
 
 
-# ── 검색·정렬·권한 ───────────────────────────────────────────────────────────
-
-def _today() -> date:
-    return datetime.now(KST).date()
-
-
-def default_filter() -> SearchFilter:
-    today = _today()
-    return SearchFilter("", today - timedelta(days=DEFAULT_RANGE_DAYS - 1), today, ALL, ALL)
-
-
-def filter_exams(exams: list[ExamRecord], condition: SearchFilter) -> list[ExamRecord]:
-    """검색 조건을 모두 만족하는 검사를 등록 시간 최신순으로 돌려줍니다.
-
-    검색어는 환자명, 환자 ID, 케이스 ID 중 하나에 들어 있으면 찾습니다(대소문자 구분 없음).
-    기간은 등록일(한국 시간) 기준입니다.
-    """
-    query = condition.query.strip().lower()
-    matched = []
-    for exam in exams:
-        searchable = (exam.patient_name, exam.patient_id, exam.case_id)
-        if query and not any(query in text.lower() for text in searchable):
-            continue
-        registered_day = exam.registered_at.astimezone(KST).date()
-        if not condition.start <= registered_day <= condition.end:
-            continue
-        if condition.modality != ALL and exam.modality != condition.modality:
-            continue
-        if condition.status != ALL and exam.status != condition.status:
-            continue
-        matched.append(exam)
-    # 최근에 등록한 검사가 위로 옵니다.
-    return sorted(matched, key=lambda e: e.registered_at, reverse=True)
-
+# ── 권한 ───────────────────────────────────────────────────────────
 
 def is_registrar(user: CurrentUser) -> bool:
     return user.role == ROLE_REGISTRAR
@@ -409,48 +137,10 @@ def can_edit(user: CurrentUser, exam: ExamRecord) -> bool:
     return is_registrar(user) and exam.created_by == user.uid and exam.status in EDITABLE_STATUSES
 
 
-# ── 아이콘 (Figma에서 받은 SVG) ──────────────────────────────────────────────
+# ── 아이콘 (검사 목록 전용. 공통 아이콘은 components.widgets) ─────────────────
 
-def _svg(width: float, height: float, body: str) -> str:
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" fill="none">{body}</svg>'
-    )
-
-
-_STROKE = 'stroke-linecap="round" stroke-linejoin="round"'
-_ICON_SEARCH_FIELD = _svg(18, 18, (
-    f'<path d="M12.75 7.875C12.75 10.5674 10.5674 12.75 7.875 12.75C5.18261 12.75 3 10.5674 3 7.875'
-    f'C3 5.18261 5.18261 3 7.875 3C10.5674 3 12.75 5.18261 12.75 7.875Z" stroke-width="1.6" {_STROKE} stroke="#555555"/>'
-    f'<path d="M12 12L15 15" stroke-width="1.6" {_STROKE} stroke="#555555"/>'
-))
-_ICON_CALENDAR = _svg(18, 18, (
-    f'<path d="M3.75 3.75H14.25C15.0784 3.75 15.75 4.42157 15.75 5.25V14.25C15.75 15.0784 15.0784 15.75 14.25 15.75'
-    f'H3.75C2.92157 15.75 2.25 15.0784 2.25 14.25V5.25C2.25 4.42157 2.92157 3.75 3.75 3.75Z" '
-    f'stroke-width="1.6" {_STROKE} stroke="#555555"/>'
-    f'<path d="M5.25 2.25V5.25M12.75 2.25V5.25M2.25 8.25H15.75" stroke-width="1.6" {_STROKE} stroke="#555555"/>'
-))
-_ICON_CHEVRON_DOWN = _svg(18, 18, f'<path d="M5.25 7.5L9 11.25L12.75 7.5" stroke-width="1.6" {_STROKE} stroke="#555555"/>')
-_ICON_SEARCH_BUTTON = _svg(18, 18, (
-    '<path d="M11.5355 10.8293L15 15.7062M13 7.29378C13 8.61987 12.4732 9.89164 11.5355 10.8293'
-    'C10.5979 11.767 9.32608 12.2938 8 12.2938C6.67392 12.2938 5.40215 11.767 4.46447 10.8293'
-    'C3.52678 9.89164 3 8.61987 3 7.29378C3 5.9677 3.52678 4.69593 4.46447 3.75825C5.40215 2.82057 6.67392 2.29378 8 2.29378'
-    'C9.32608 2.29378 10.5979 2.82057 11.5355 3.75825C12.4732 4.69593 13 5.9677 13 7.29378Z" '
-    'stroke-width="1.6" stroke="#555555"/>'
-))
-
-
-# 등록일 달력과 선택 메뉴 아이콘(Figma "검사일 · 기간 선택 달력", "선택 메뉴"에서 받은 20×20 SVG)
-_FIGMA_STROKE = f'stroke-width="1.41667" {_STROKE} stroke="#626262"'
-_ICON_CLOSE = _svg(20, 20, f'<path d="M5 5L15 15M15 5L5 15" {_FIGMA_STROKE}/>')
-_ICON_MONTH_PREV = _svg(20, 20, f'<path d="M12.5 5L7.5 10L12.5 15" {_FIGMA_STROKE}/>')
-_ICON_MONTH_NEXT = _svg(20, 20, f'<path d="M7.5 5L12.5 10L7.5 15" {_FIGMA_STROKE}/>')
-_ICON_CHECK = _svg(20, 20, f'<path d="M4.16667 10L8.33333 14.1667L15.8333 5.83333" {_FIGMA_STROKE}/>')
-
-
-def _css_icon(svg: str) -> str:
-    """CSS background-image에 넣을 수 있는 data URI를 만듭니다."""
-    return "url('data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii") + "')"
+_ICON_CHEVRON_DOWN = _svg(18, 18, f'<path d="M5.25 7.5L9 11.25L12.75 7.5" stroke-width="1.6" {STROKE} stroke="#555555"/>')
+_ICON_CHECK = _svg(20, 20, f'<path d="M4.16667 10L8.33333 14.1667L15.8333 5.83333" stroke-width="1.41667" {STROKE} stroke="#626262"/>')
 
 
 # ── 화면 배치 CSS ────────────────────────────────────────────────────────────
@@ -984,13 +674,13 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 """
 
 _STYLE = (
-    _STYLE.replace("@ICON_SEARCH_FIELD@", _css_icon(_ICON_SEARCH_FIELD))
-    .replace("@ICON_CALENDAR@", _css_icon(_ICON_CALENDAR))
+    _STYLE.replace("@ICON_SEARCH_FIELD@", _css_icon(ICON_SEARCH_FIELD))
+    .replace("@ICON_CALENDAR@", _css_icon(ICON_CALENDAR))
     .replace("@ICON_CHEVRON_DOWN@", _css_icon(_ICON_CHEVRON_DOWN))
-    .replace("@ICON_SEARCH_BUTTON@", _css_icon(_ICON_SEARCH_BUTTON))
-    .replace("@ICON_CLOSE@", _css_icon(_ICON_CLOSE))
-    .replace("@ICON_MONTH_PREV@", _css_icon(_ICON_MONTH_PREV))
-    .replace("@ICON_MONTH_NEXT@", _css_icon(_ICON_MONTH_NEXT))
+    .replace("@ICON_SEARCH_BUTTON@", _css_icon(ICON_SEARCH_BUTTON))
+    .replace("@ICON_CLOSE@", _css_icon(ICON_CLOSE))
+    .replace("@ICON_MONTH_PREV@", _css_icon(ICON_MONTH_PREV))
+    .replace("@ICON_MONTH_NEXT@", _css_icon(ICON_MONTH_NEXT))
     .replace("@ICON_CHECK@", _css_icon(_ICON_CHECK))
 )
 
@@ -1029,26 +719,6 @@ def _pending_dates() -> tuple[date, date]:
         return dates
     defaults = default_filter()
     return defaults.start, defaults.end
-
-
-def _preset_range(days: int) -> tuple[date, date]:
-    """오늘을 포함한 최근 days일 기간."""
-    today = _today()
-    return today - timedelta(days=days - 1), today
-
-
-def _month_start(day: date) -> date:
-    return day.replace(day=1)
-
-
-def _shift_month(month: date, step: int) -> date:
-    index = month.year * 12 + month.month - 1 + step
-    return date(index // 12, index % 12 + 1, 1)
-
-
-def _calendar_weeks(month: date) -> list[list[date]]:
-    """month가 들어 있는 달력의 주(일요일 시작). 앞뒤 달의 날짜도 칸을 채우려고 함께 들어갑니다."""
-    return calendar.Calendar(firstweekday=6).monthdatescalendar(month.year, month.month)
 
 
 def _cal_toggle() -> None:
@@ -1140,36 +810,13 @@ def _on_search() -> None:
     )
     state[_FILTER_VERSION_KEY] = state.get(_FILTER_VERSION_KEY, 0) + 1
     state.pop(_SELECTED_KEY, None)
-    refresh_exams()  # 검색할 때는 최신 목록으로 다시 불러옵니다.
+    exam_list.refresh_exams()  # 검색할 때는 최신 목록으로 다시 불러옵니다.
 
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
 
-# Markdown 기호를 글자 그대로 보이게 하기 위해 앞에 \를 붙일 문자들입니다.
-# 예: "2026. 11. 19."이 번호 목록이 되거나, "L-spine"의 기호가 서식으로 바뀌는 것을 막습니다.
-_MARKDOWN_SYMBOLS = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$=&^])")
-
-
-def _md(text: object) -> str:
-    return _MARKDOWN_SYMBOLS.sub(r"\\\1", str(text))
-
-
-def _text(key: str, body: object, align: str = "left") -> None:
-    """글자 한 덩어리를 표시합니다(로그인 화면과 같은 방식). 글꼴·색·위치는 key 이름으로 위의 CSS가 정합니다.
-
-    화면 데이터(환자명, 검사명 등)를 그대로 넘겨도 Markdown 서식으로 바뀌지 않습니다. 줄바꿈(\\n)은 줄을 바꿉니다.
-    """
-    with st.container(key=key):
-        st.markdown("  \n".join(_md(line) for line in str(body).split("\n")), text_alignment=align)
-
-
 def _badge_kind(status: str) -> str:
     return {STATUS_DONE: "done", STATUS_REVIEWING: "reviewing", STATUS_ASSIGNED: "assigned"}.get(status, "unassigned")
-
-
-def _patient_meta(exam: ExamRecord) -> str:
-    age = f"{exam.patient_age}세" if exam.patient_age is not None else "-"
-    return f"{exam.patient_sex or '-'} · {age}"
 
 
 def _render_title() -> None:
@@ -1405,10 +1052,9 @@ def render(user: CurrentUser) -> ExamListEvent | None:
     if notice:
         st.toast(notice)
 
-    exams, load_failed = _get_exams(user)
-
+    exams, _ = exam_list.get_exams(user)  # 상태 카드: 최근 검사 전체
     condition = st.session_state.get(_APPLIED_FILTER_KEY) or default_filter()
-    rows = filter_exams(exams, condition)
+    rows, search_failed = exam_list.search_exams(user, condition)  # 표: 검색 결과
 
     # 선택한 검사가 결과에 없으면 첫 번째 검사를 선택합니다.
     selected_id = st.session_state.get(_SELECTED_KEY)
@@ -1423,7 +1069,7 @@ def render(user: CurrentUser) -> ExamListEvent | None:
             _render_stats(exams)
             _render_filters()
             _render_count(len(rows), condition)
-            _render_table(rows, selected_id, load_failed)
+            _render_table(rows, selected_id, search_failed)
             _render_detail(user, selected)
         confirm = st.session_state.get(_CONFIRM_KEY)
         if confirm and confirm[0] in CONFIRM_TEXTS:

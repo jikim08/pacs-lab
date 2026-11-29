@@ -19,18 +19,16 @@ from datetime import date
 import streamlit as st
 
 from src.exception import AppError, ConflictError
-from src.ui import case_list as _list
-from src.ui.case_list import (
-    CALENDAR_PRESETS,
-    KST,
+from src.ui.components import exam_list, widgets
+from src.ui.components.exam_list import (
     STATUS_ASSIGNED,
     STATUS_DONE,
     STATUS_REVIEWING,
     STATUS_UNASSIGNED,
-    WEEKDAY_LABELS,
-    CurrentUser,
     ExamRecord,
 )
+from src.ui.components.user import CurrentUser
+from src.ui.components.widgets import CALENDAR_PRESETS, KST, WEEKDAY_LABELS
 
 _logger = logging.getLogger(__name__)
 
@@ -233,14 +231,15 @@ def reset_state() -> None:
 
 def default_filter() -> AssignFilter:
     """기본 검색 조건 (최근 7일)."""
-    base = _list.default_filter()
+    base = exam_list.default_filter()
     return AssignFilter("", base.start, base.end)
 
 
-def filter_exams(exams: list[ExamRecord], condition: AssignFilter) -> list[ExamRecord]:
-    """검색어와 등록일 기간으로 거른다 (최신순)."""
-    return _list.filter_exams(
-        exams, _list.SearchFilter(condition.query, condition.start, condition.end, _list.ALL, _list.ALL)
+def search_exams(user: CurrentUser) -> tuple[list[ExamRecord], bool]:
+    """적용한 검색 조건(검색어·등록일 기간)에 맞는 검사. (목록, 실패 여부)"""
+    condition = st.session_state.get(_APPLIED_KEY) or default_filter()
+    return exam_list.search_exams(
+        user, exam_list.SearchFilter(condition.query, condition.start, condition.end, exam_list.ALL, exam_list.ALL)
     )
 
 
@@ -746,12 +745,12 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 """
 
 _STYLE = (
-    _STYLE.replace("@ICON_SEARCH_FIELD@", _list._css_icon(_list._ICON_SEARCH_FIELD))
-    .replace("@ICON_CALENDAR@", _list._css_icon(_list._ICON_CALENDAR))
-    .replace("@ICON_SEARCH_BUTTON@", _list._css_icon(_list._ICON_SEARCH_BUTTON))
-    .replace("@ICON_CLOSE@", _list._css_icon(_list._ICON_CLOSE))
-    .replace("@ICON_MONTH_PREV@", _list._css_icon(_list._ICON_MONTH_PREV))
-    .replace("@ICON_MONTH_NEXT@", _list._css_icon(_list._ICON_MONTH_NEXT))
+    _STYLE.replace("@ICON_SEARCH_FIELD@", widgets.css_icon(widgets.ICON_SEARCH_FIELD))
+    .replace("@ICON_CALENDAR@", widgets.css_icon(widgets.ICON_CALENDAR))
+    .replace("@ICON_SEARCH_BUTTON@", widgets.css_icon(widgets.ICON_SEARCH_BUTTON))
+    .replace("@ICON_CLOSE@", widgets.css_icon(widgets.ICON_CLOSE))
+    .replace("@ICON_MONTH_PREV@", widgets.css_icon(widgets.ICON_MONTH_PREV))
+    .replace("@ICON_MONTH_NEXT@", widgets.css_icon(widgets.ICON_MONTH_NEXT))
 )
 
 
@@ -822,8 +821,8 @@ def _on_assign_submit() -> None:
     if not isinstance(target, AssignTarget) or not isinstance(user, CurrentUser) or not reviewer_uid:
         return
     reassign = target.reassign
-    exams, _ = _list._get_exams(user)
-    exam = next((e for e in exams if e.case_id == target.case_id), None)
+    rows, _ = search_exams(user)
+    exam = next((e for e in rows if e.case_id == target.case_id), None)
     if exam is None:
         _clear_dialog()
         state.pop(_SELECTED_KEY, None)
@@ -856,7 +855,7 @@ def _on_assign_submit() -> None:
         return
     _clear_dialog()
     state.pop(_SELECTED_KEY, None)
-    _list.refresh_exams()
+    exam_list.refresh_exams()
     refresh_reviewers()
     _show_result(True, reassign, lines)
 
@@ -864,7 +863,7 @@ def _on_assign_submit() -> None:
 def _fail_assign(reassign: bool, lines: tuple[str, str]) -> None:
     """배정 창을 닫고 실패 안내를 띄운다. 실제로는 저장됐을 수 있어 목록을 새로 불러온다."""
     _clear_dialog()
-    _list.refresh_exams()
+    exam_list.refresh_exams()
     _show_result(False, reassign, lines)
 
 
@@ -886,7 +885,7 @@ def _on_search() -> None:
     query = str(st.session_state.get(_QUERY_KEY) or "").strip()
     st.session_state[_APPLIED_KEY] = AssignFilter(query, start, end)
     st.session_state.pop(_SELECTED_KEY, None)
-    _list.refresh_exams()
+    exam_list.refresh_exams()
     refresh_reviewers()
 
 
@@ -900,7 +899,7 @@ def _cal_toggle() -> None:
     start, end = _pending_dates()
     state[_CAL_OPEN_KEY] = True
     state[_CAL_DRAFT_KEY] = (start, end)
-    state[_CAL_MONTH_KEY] = _list._month_start(end)
+    state[_CAL_MONTH_KEY] = widgets.month_start(end)
 
 
 def _cal_close() -> None:
@@ -918,18 +917,18 @@ def _cal_pick(day: date) -> None:
         state[_CAL_DRAFT_KEY] = (day, start)
     else:
         state[_CAL_DRAFT_KEY] = (start, day)
-    if _list._month_start(day) != state.get(_CAL_MONTH_KEY):
-        state[_CAL_MONTH_KEY] = _list._month_start(day)
+    if widgets.month_start(day) != state.get(_CAL_MONTH_KEY):
+        state[_CAL_MONTH_KEY] = widgets.month_start(day)
 
 
 def _cal_preset(days: int) -> None:
-    st.session_state[_CAL_DRAFT_KEY] = _list._preset_range(days)
-    st.session_state[_CAL_MONTH_KEY] = _list._month_start(_list._today())
+    st.session_state[_CAL_DRAFT_KEY] = widgets.preset_range(days)
+    st.session_state[_CAL_MONTH_KEY] = widgets.month_start(widgets.today())
 
 
 def _cal_move(step: int) -> None:
     state = st.session_state
-    state[_CAL_MONTH_KEY] = _list._shift_month(state.get(_CAL_MONTH_KEY) or _list._month_start(_list._today()), step)
+    state[_CAL_MONTH_KEY] = widgets.shift_month(state.get(_CAL_MONTH_KEY) or widgets.month_start(widgets.today()), step)
 
 
 def _cal_apply() -> None:
@@ -943,7 +942,7 @@ def _cal_apply() -> None:
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
 
-_text = _list._text
+_text = widgets.text
 
 
 def _render_title() -> None:
@@ -954,7 +953,7 @@ def _render_title() -> None:
 
 
 def _render_stats(exams: list[ExamRecord]) -> None:
-    counts = {status: sum(1 for e in exams if e.status == status) for status in _list.STATUS_OPTIONS}
+    counts = {status: sum(1 for e in exams if e.status == status) for status in exam_list.STATUS_OPTIONS}
     cards = [
         ("total", "전체 검사", len(exams), "접수된 검사", False),
         ("unassigned", STATUS_UNASSIGNED, counts[STATUS_UNASSIGNED], "배정 대기 중", True),
@@ -975,7 +974,7 @@ def _render_calendar() -> None:
     """등록일 기간 선택 달력."""
     state = st.session_state
     start, end = state.get(_CAL_DRAFT_KEY) or _pending_dates()
-    month = state.get(_CAL_MONTH_KEY) or _list._month_start(end or start)
+    month = state.get(_CAL_MONTH_KEY) or widgets.month_start(end or start)
     last = end or start
 
     st.button("달력 닫기", key="pacs_asg_cal_backdrop", on_click=_cal_close)
@@ -990,7 +989,7 @@ def _render_calendar() -> None:
                     _text(f"pacs_asg_cal_boxvalue_{name}", f"{value:%Y.%m.%d}" if value else "-")
         with st.container(key="pacs_asg_cal_presets", horizontal=True):
             for name, label, days in CALENDAR_PRESETS:
-                active = (start, end) == _list._preset_range(days)
+                active = (start, end) == widgets.preset_range(days)
                 with st.container(key=f"pacs_asg_cal_preset_{'on' if active else 'off'}_{name}"):
                     st.button(label, key=f"pacs_asg_cal_presetbtn_{name}", on_click=_cal_preset, args=(days,))
         _text("pacs_asg_cal_rule_top", " ")
@@ -1002,7 +1001,7 @@ def _render_calendar() -> None:
             with st.container(key="pacs_asg_cal_weekdays", horizontal=True):
                 for index, label in enumerate(WEEKDAY_LABELS):
                     _text(f"pacs_asg_cal_wd_{index}", label, align="center")
-            for week_index, week in enumerate(_list._calendar_weeks(month)):
+            for week_index, week in enumerate(widgets.calendar_weeks(month)):
                 with st.container(key=f"pacs_asg_cal_week_{week_index}", horizontal=True):
                     for day in week:
                         if day in (start, end):
@@ -1039,7 +1038,7 @@ def _render_filters() -> None:
             _text("pacs_asg_label_dates", "등록일")
             with st.container(key=f"pacs_asg_dates_box_{'open' if is_calendar_open else 'closed'}"):
                 st.button(
-                    _list._md(f"{start:%Y.%m.%d}  –  {end:%Y.%m.%d}"),
+                    widgets.md(f"{start:%Y.%m.%d}  –  {end:%Y.%m.%d}"),
                     key="pacs_asg_dates_button", width="stretch", on_click=_cal_toggle,
                 )
             if is_calendar_open:
@@ -1052,7 +1051,7 @@ def _render_row(index: int, exam: ExamRecord, checked: bool) -> None:
     """검사 한 줄. 누르면 체크된다."""
     with st.container(key=f"pacs_asg_{'selrow' if checked else 'row'}_{index}"):
         _text(f"pacs_asg_cname_{index}", exam.patient_name)
-        _text(f"pacs_asg_cmeta_{index}", _list._patient_meta(exam))
+        _text(f"pacs_asg_cmeta_{index}", exam_list.patient_meta(exam))
         _text(f"pacs_asg_cpid_{index}", exam.patient_id, align="center")
         _text(f"pacs_asg_cexam_{index}", exam.exam_name, align="center")
         _text(f"pacs_asg_ctime_{index}", exam.registered_at.astimezone(KST).strftime("%m.%d %H:%M"), align="center")
@@ -1082,7 +1081,7 @@ def _render_table(tabs: dict[str, list[ExamRecord]], tab: str, selected: str | N
                 _text(f"pacs_asg_th_{name}", label, align="center" if name != "name" else "left")
         with st.container(key="pacs_asg_rows"):
             if load_failed or not rows:
-                message = _list.MSG_LOAD_FAILED if load_failed else (MSG_NO_UNASSIGNED if tab == TAB_UNASSIGNED else MSG_NO_ASSIGNED)
+                message = exam_list.MSG_LOAD_FAILED if load_failed else (MSG_NO_UNASSIGNED if tab == TAB_UNASSIGNED else MSG_NO_ASSIGNED)
                 _text("pacs_asg_empty", message, align="center")
                 return
             for index, exam in enumerate(rows):
@@ -1187,10 +1186,10 @@ def render(user: CurrentUser) -> None:
     state = st.session_state
     state[_USER_KEY] = user
 
-    exams, load_failed = _list._get_exams(user)
+    exams, _ = exam_list.get_exams(user)  # 상태 카드·업무 현황: 최근 검사 전체
     reviewers, reviewers_failed = _get_reviewers(user)
-    condition = state.get(_APPLIED_KEY) or default_filter()
-    tabs = split_by_tab(filter_exams(exams, condition))
+    rows, search_failed = search_exams(user)  # 탭 표: 검색 결과
+    tabs = split_by_tab(rows)
     tab = _current_tab()
 
     # 탭에서 사라진 검사는 체크 해제
@@ -1203,7 +1202,7 @@ def render(user: CurrentUser) -> None:
     target = state.get(_DIALOG_KEY)
     target_exam = None
     if isinstance(target, AssignTarget):
-        target_exam = next((e for e in exams if e.case_id == target.case_id), None)
+        target_exam = next((e for e in rows if e.case_id == target.case_id), None)
         if target_exam is None:
             _clear_dialog()
             target = None
@@ -1213,7 +1212,7 @@ def render(user: CurrentUser) -> None:
             _render_title()
             _render_stats(exams)
             _render_filters()
-            _render_table(tabs, tab, selected, load_failed)
+            _render_table(tabs, tab, selected, search_failed)
             _render_workload(loads, reviewers_failed)
         if target is not None and target_exam is not None:
             _render_assign(target, target_exam, loads, reviewers_failed)

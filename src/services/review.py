@@ -7,6 +7,7 @@
 '''
 
 import time
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import cast
 from uuid import uuid4
@@ -181,6 +182,23 @@ def can_assign(uid: str) -> bool:
     except PermissionError:
         return False
     return True
+
+
+def get_assignees(uid: str, case_ids: Iterable[str]) -> dict[str, str | None]:
+    """케이스별 현재 담당자 UID {case_id: uid, 미배정이면 None}. 빈 ID는 건너뛴다.
+
+    사용처: ui/case_list.py 검사 목록 불러오기 (검토 배정 화면의 업무 현황·기존 담당자)
+    """
+    try:
+        access_policy.require_case_read(uid)
+    except PermissionError as error:
+        raise PermissionDeniedError(str(error)) from error
+    assignees: dict[str, str | None] = {}
+    for raw in case_ids:
+        case_id = raw.strip() if isinstance(raw, str) else ""
+        if case_id and case_id not in assignees:
+            assignees[case_id] = _assignee_uid(reviews.get_case_assignment(case_id))
+    return assignees
 
 
 def assign_reviewer(

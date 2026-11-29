@@ -18,7 +18,7 @@ DICOM 사용 여부는 팀에서 아직 결정하지 않았습니다. DICOM 정�
 
 app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``RegisterEvent``로 화면 이동·등록을 처리합니다.
 왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.layout.render``로 그립니다.
-current_user는 ``case_list.current_user_from_profile(session.get_current_user())``로 만듭니다.
+current_user는 ``components.user.current_user_from_profile(session.get_current_user())``로 만듭니다.
 - ``start_edit(edit_target_from_case(case, files))``: 검사 목록의 수정 확인 후 호출. 기존 검사 정보가 채워진
   수정 화면(제목 "검사 수정", 버튼 "수정 저장")이 되고, 수정 저장을 누르면 EVENT_UPDATE(draft.case_id 포함)를 돌려줍니다.
 - ``reset_state()``: 등록을 마친 뒤(저장 성공 후)와 다른 화면으로 이동할 때 호출. 입력한 검사명과 불러온 파일을 모두 지웁니다.
@@ -31,7 +31,6 @@ current_user는 ``case_list.current_user_from_profile(session.get_current_user()
 
 from __future__ import annotations
 
-import base64
 import io
 import logging
 import re
@@ -42,14 +41,14 @@ from datetime import date, datetime
 import streamlit as st
 
 from src.config import MAX_IMAGE_SIZE_MB
-from src.ui.components.layout import ROLE_LABELS, SCREEN_CASE_LIST
-from src.ui.case_list import (
-    EVENT_NAVIGATE,
-    KST,
-    ROLE_REGISTRAR,
-    CurrentUser,
-    current_user_from_profile,
-)
+from src.ui.components.layout import SCREEN_CASE_LIST
+from src.ui.components.user import ROLE_LABELS, ROLE_REGISTRAR, CurrentUser, current_user_from_profile
+from src.ui.components.widgets import KST, STROKE
+from src.ui.components.widgets import clean as _clean
+from src.ui.components.widgets import css_icon as _css_icon
+from src.ui.components.widgets import md as _md
+from src.ui.components.widgets import svg as _svg
+from src.ui.components.widgets import text as _text
 
 _logger = logging.getLogger(__name__)
 
@@ -77,7 +76,7 @@ BADGE_EDIT = "기존 검사 · 수정 중"  # 수정 화면: 아직 바뀐 내�
 BADGE_EDIT_READY = "수정 준비 완료"  # 수정 화면: 수정 저장 버튼을 누를 수 있음
 
 # ── 화면 이동·등록 이벤트 (render가 돌려주는 RegisterEvent.kind / target 값) ─────────
-# EVENT_NAVIGATE는 검사 목록 화면과 같은 값을 씁니다.
+EVENT_NAVIGATE = "navigate"  # 취소 버튼: 다른 화면으로 이동 (target 포함)
 
 EVENT_SUBMIT = "submit_case"  # 검사 등록 버튼 (draft 포함)
 EVENT_UPDATE = "update_case"  # 수정 화면의 수정 저장 버튼 (draft.case_id에 수정할 검사)
@@ -238,10 +237,6 @@ def read_dicom(file_name: str, data: bytes, file_id: int = 0) -> DicomFile:
         patient_sex=_SEX_LABELS.get(_clean(ds.get("PatientSex")).upper(), ""),
         patient_age=_dicom_age(ds.get("PatientAge"), ds.get("PatientBirthDate"), study_date),
     )
-
-
-def _clean(value: object) -> str:
-    return "" if value is None else str(value).strip()
 
 
 def _positive_int(value: object) -> int | None:
@@ -527,14 +522,6 @@ def is_editing() -> bool:
 
 # ── 아이콘 (Figma에서 받은 SVG) ──────────────────────────────────────────────
 
-def _svg(width: float, height: float, body: str) -> str:
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" fill="none">{body}</svg>'
-    )
-
-
-_STROKE = 'stroke-linecap="round" stroke-linejoin="round"'
 # 환자 정보 카드의 기본 얼굴(104×104)
 _ICON_AVATAR = _svg(104, 104, (
     '<circle cx="52" cy="52" r="52" fill="#F4F6F9"/>'
@@ -542,12 +529,7 @@ _ICON_AVATAR = _svg(104, 104, (
     '<rect x="22" y="61" width="60" height="30" rx="15" fill="#A9B4C2"/>'
 ))
 # 파일 줄의 삭제(×) 버튼
-_ICON_REMOVE = _svg(16, 16, f'<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke-width="1.6" {_STROKE} stroke="#8A96A5"/>')
-
-
-def _css_icon(svg: str) -> str:
-    """CSS background-image에 넣을 수 있는 data URI를 만듭니다."""
-    return "url('data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii") + "')"
+_ICON_REMOVE = _svg(16, 16, f'<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke-width="1.6" {STROKE} stroke="#8A96A5"/>')
 
 
 # ── 화면 배치 CSS ────────────────────────────────────────────────────────────
@@ -923,20 +905,6 @@ def _on_submit(exam_key: str) -> None:
 
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
-
-# Markdown 기호를 글자 그대로 보이게 하기 위해 앞에 \를 붙일 문자들입니다(검사 목록 화면과 같음).
-_MARKDOWN_SYMBOLS = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$=&^])")
-
-
-def _md(text: object) -> str:
-    return _MARKDOWN_SYMBOLS.sub(r"\\\1", str(text))
-
-
-def _text(key: str, body: object, align: str = "left") -> None:
-    """글자 한 덩어리를 표시합니다. 글꼴·색·위치는 key 이름으로 위의 CSS가 정합니다."""
-    with st.container(key=key):
-        st.markdown("  \n".join(_md(line) for line in str(body).split("\n")), text_alignment=align)
-
 
 def _render_title(summary: FormSummary, editing: bool = False) -> None:
     with st.container(key="pacs_reg_title"):

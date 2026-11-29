@@ -16,14 +16,15 @@ app.py가 화면 본문보다 먼저 render를 한 번 호출한다. 화면은 �
 
 from __future__ import annotations
 
-import base64
-import re
 from collections.abc import Callable, Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from functools import lru_cache
-from typing import Protocol
 
 import streamlit as st
+
+from src.ui.components.user import USER_NAME_FALLBACK, CurrentUser, role_label
+from src.ui.components.widgets import ICON_CLOSE, KST, STROKE, css_icon, svg
+from src.ui.components.widgets import text as _text
 
 # ── 화면과 메뉴 ──────────────────────────────────────────────────────────────
 
@@ -60,28 +61,12 @@ LOGOUT = "logout"  # render 반환값: 로그아웃 확인
 
 # ── 상단 바 ─────────────────────────────────────────────────────────────────
 
-ROLE_LABELS = {"REGISTRAR": "등록 담당자", "REVIEWER": "검토 담당자", "ADMIN": "업무 담당자"}
-USER_NAME_FALLBACK = "사용자"  # 이름이 없을 때 표시
 CRUMB_HOME = "워크스페이스"
 LOGOUT_TEXTS = (
     "로그아웃하시겠습니까?",
     ("저장하지 않은 변경 사항은 사라질 수 있습니다.", "로그아웃하면 로그인 화면으로 이동합니다."),
     "로그아웃",
 )
-_KST = timezone(timedelta(hours=9), "KST")
-
-
-class LayoutUser(Protocol):
-    """상단 바에 필요한 사용자 정보 (role, name)."""
-
-    role: str
-    name: str
-
-
-def role_label(user: LayoutUser) -> str:
-    """역할 표시 이름 (예: 등록 담당자)."""
-    return ROLE_LABELS.get(user.role, user.role)
-
 
 BRAND_NAME = "PACS"
 BRAND_SUB = "의료영상 관리 시스템"
@@ -100,19 +85,6 @@ _CONFIRM_KEY = "_pacs_top_confirm"  # 로그아웃 확인창
 
 _ON_COLOR = "#202020"  # 지금 화면 메뉴
 _OFF_COLOR = "#C1C1C1"  # 다른 메뉴
-_STROKE = 'stroke-linecap="round" stroke-linejoin="round"'
-
-
-def _svg(width: float, height: float, body: str) -> str:
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" fill="none">{body}</svg>'
-    )
-
-
-def _css_icon(svg: str) -> str:
-    """SVG → CSS background-image용 data URI."""
-    return "url('data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii") + "')"
 
 
 # 메뉴 아이콘 (20×20). @C@ 자리에 켜짐·꺼짐 색을 넣는다
@@ -121,9 +93,9 @@ _MENU_ICONS = {
     SCREEN_CASE_LIST: (
         f'<path d="M5 2.5H15C15.9205 2.5 16.6667 3.24619 16.6667 4.16667V15.8333C16.6667 16.7538 15.9205 17.5 15 17.5H5'
         f'C4.07953 17.5 3.33333 16.7538 3.33333 15.8333V4.16667C3.33333 3.24619 4.07953 2.5 5 2.5Z" '
-        f'stroke-width="1.6" {_STROKE} stroke="@C@"/>'
+        f'stroke-width="1.6" {STROKE} stroke="@C@"/>'
         f'<path d="M6.66667 6.66667H13.3333M6.66667 10H13.3333M6.66667 13.3333H10.8333" '
-        f'stroke-width="1.6" {_STROKE} stroke="@C@"/>'
+        f'stroke-width="1.6" {STROKE} stroke="@C@"/>'
     ),
     # 등록: 문서 + 더하기
     SCREEN_CASE_REGISTER: (
@@ -131,9 +103,9 @@ _MENU_ICONS = {
         f'<path d="M8.25 0.75H2.25C1.85218 0.75 1.47064 0.908035 1.18934 1.18934C0.908035 1.47064 0.75 1.85218 0.75 2.25'
         f'V13.75C0.75 14.1478 0.908035 14.5294 1.18934 14.8107C1.47064 15.092 1.85218 15.25 2.25 15.25H11.75'
         f'C12.1478 15.25 12.5294 15.092 12.8107 14.8107C13.092 14.5294 13.25 14.1478 13.25 13.75V5.75L8.25 0.75Z" '
-        f'stroke-width="1.5" {_STROKE} stroke="@C@"/>'
+        f'stroke-width="1.5" {STROKE} stroke="@C@"/>'
         f'<path d="M8.25 0.75V4.75C8.25 5.01522 8.35536 5.26957 8.54289 5.45711C8.73043 5.64464 8.98478 5.75 9.25 5.75'
-        f'H13.25" stroke-width="1.5" {_STROKE} stroke="@C@"/></g>'
+        f'H13.25" stroke-width="1.5" {STROKE} stroke="@C@"/></g>'
         '<g transform="translate(7 9.25)"><path d="M3 0.75V5.25M0.75 3H5.25" stroke-width="1.5" '
         'stroke-linecap="round" stroke="@C@"/></g>'
     ),
@@ -142,39 +114,38 @@ _MENU_ICONS = {
         '<g transform="translate(2 2.25)">'
         f'<path d="M8.25 3.75C8.25 5.40685 6.90685 6.75 5.25 6.75C3.59315 6.75 2.25 5.40685 2.25 3.75'
         f'C2.25 2.09315 3.59315 0.75 5.25 0.75C6.90685 0.75 8.25 2.09315 8.25 3.75Z" '
-        f'stroke-width="1.5" {_STROKE} stroke="@C@"/>'
+        f'stroke-width="1.5" {STROKE} stroke="@C@"/>'
         f'<path d="M0.75 15V13.25C0.75 12.1891 1.17143 11.1717 1.92157 10.4216C2.67172 9.67143 3.68913 9.25 4.75 9.25'
         f'H5.75C6.81087 9.25 7.82828 9.67143 8.57843 10.4216C9.32857 11.1717 9.75 12.1891 9.75 13.25V15" '
-        f'stroke-width="1.5" {_STROKE} stroke="@C@"/></g>'
+        f'stroke-width="1.5" {STROKE} stroke="@C@"/></g>'
         f'<g transform="translate(11.5 7)"><path d="M0.75 2L2.75 4L5.75 0.750004" stroke-width="1.5" '
-        f'{_STROKE} stroke="@C@"/></g>'
+        f'{STROKE} stroke="@C@"/></g>'
     ),
     # 영상 뷰어: 모니터
     SCREEN_IMAGE_VIEWER: (
         '<g transform="translate(1.2 2.2)">'
         f'<path d="M2.3 0.8H15.3C16.1284 0.8 16.8 1.47157 16.8 2.3V10.3C16.8 11.1284 16.1284 11.8 15.3 11.8H2.3'
-        f'C1.47157 11.8 0.8 11.1284 0.8 10.3V2.3C0.8 1.47157 1.47157 0.8 2.3 0.8Z" stroke-width="1.6" {_STROKE} stroke="@C@"/>'
-        f'<path d="M8.8 11.8V15.8M4.8 15.8H12.8" stroke-width="1.6" {_STROKE} stroke="@C@"/>'
-        f'<path d="M3.8 7.8L5.8 4.8L7.8 7.8" stroke-width="1.6" {_STROKE} stroke="@C@"/>'
-        f'<path d="M9.8 7.8L11.8 4.8L13.8 7.8" stroke-width="1.6" {_STROKE} stroke="@C@"/></g>'
+        f'C1.47157 11.8 0.8 11.1284 0.8 10.3V2.3C0.8 1.47157 1.47157 0.8 2.3 0.8Z" stroke-width="1.6" {STROKE} stroke="@C@"/>'
+        f'<path d="M8.8 11.8V15.8M4.8 15.8H12.8" stroke-width="1.6" {STROKE} stroke="@C@"/>'
+        f'<path d="M3.8 7.8L5.8 4.8L7.8 7.8" stroke-width="1.6" {STROKE} stroke="@C@"/>'
+        f'<path d="M9.8 7.8L11.8 4.8L13.8 7.8" stroke-width="1.6" {STROKE} stroke="@C@"/></g>'
     ),
 }
-_ICON_SHIELD = _svg(18, 18, (
+_ICON_SHIELD = svg(18, 18, (
     f'<path d="M9 2.25L15 4.5V9C15 12.75 9 15.75 9 15.75C9 15.75 3 12.75 3 9V4.5L9 2.25Z" '
-    f'stroke-width="1.6" {_STROKE} stroke="#BDBDBD"/>'
-    f'<path d="M6 9L8.25 11.25L12 6.75" stroke-width="1.6" {_STROKE} stroke="#BDBDBD"/>'
+    f'stroke-width="1.6" {STROKE} stroke="#BDBDBD"/>'
+    f'<path d="M6 9L8.25 11.25L12 6.75" stroke-width="1.6" {STROKE} stroke="#BDBDBD"/>'
 ))
 
 
-_ICON_CHEVRON_RIGHT = _svg(16, 16, f'<path d="M6 4L10 8L6 12" stroke-width="1.6" {_STROKE} stroke="#999999"/>')
-_ICON_LOGOUT = _svg(16, 16, (
+_ICON_CHEVRON_RIGHT = svg(16, 16, f'<path d="M6 4L10 8L6 12" stroke-width="1.6" {STROKE} stroke="#999999"/>')
+_ICON_LOGOUT = svg(16, 16, (
     '<path d="M7.5 2.5H2.5V13.5H7.5M7.5 8H13.5M10.5 11L13.5 8L10.5 5" stroke-width="1.6" stroke="#555555"/>'
 ))
-_ICON_CLOSE = _svg(20, 20, f'<path d="M5 5L15 15M15 5L5 15" stroke-width="1.41667" {_STROKE} stroke="#626262"/>')
 
 
 def _menu_icon(screen: str, on: bool) -> str:
-    return _css_icon(_svg(20, 20, _MENU_ICONS[screen].replace("@C@", _ON_COLOR if on else _OFF_COLOR)))
+    return css_icon(svg(20, 20, _MENU_ICONS[screen].replace("@C@", _ON_COLOR if on else _OFF_COLOR)))
 
 
 # ── CSS (--u = 화면 높이 / 960, 좌표는 Figma 값) ──────────────────────────────
@@ -293,7 +264,7 @@ def _menu_rules(screens: tuple[str, ...]) -> str:
     return "\n".join(rules)
 
 
-_BASE_CSS = _STYLE.replace("@WIDTH@", str(WIDTH)).replace("@ICON_SHIELD@", _css_icon(_ICON_SHIELD))
+_BASE_CSS = _STYLE.replace("@WIDTH@", str(WIDTH)).replace("@ICON_SHIELD@", css_icon(_ICON_SHIELD))
 
 HEADER_HEIGHT = 64  # 상단 바 높이 (Figma px)
 
@@ -394,9 +365,9 @@ _TOP_STYLE = """
 """
 _TOP_CSS = (
     _TOP_STYLE.replace("@WIDTH@", str(WIDTH)).replace("@HEIGHT@", str(HEADER_HEIGHT))
-    .replace("@ICON_CHEVRON_RIGHT@", _css_icon(_ICON_CHEVRON_RIGHT))
-    .replace("@ICON_LOGOUT@", _css_icon(_ICON_LOGOUT))
-    .replace("@ICON_CLOSE@", _css_icon(_ICON_CLOSE))
+    .replace("@ICON_CHEVRON_RIGHT@", css_icon(_ICON_CHEVRON_RIGHT))
+    .replace("@ICON_LOGOUT@", css_icon(_ICON_LOGOUT))
+    .replace("@ICON_CLOSE@", css_icon(ICON_CLOSE))
 )
 
 
@@ -407,15 +378,6 @@ def _css(screens: tuple[str, ...]) -> str:
 
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
-
-_MARKDOWN_SYMBOLS = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$=&^])")
-
-
-def _text(key: str, body: str) -> None:
-    """글자 한 칸. 모양은 key의 CSS가 정하고, Markdown 기호는 그대로 보이게 한다."""
-    with st.container(key=key):
-        st.markdown(_MARKDOWN_SYMBOLS.sub(r"\\\1", body))
-
 
 def _on_click(screen: str) -> None:
     st.session_state[_CLICKED_KEY] = screen
@@ -437,10 +399,10 @@ def _on_logout() -> None:
 @st.fragment(run_every=1)
 def _render_clock() -> None:
     """상단 시계 (1초마다 이 부분만 갱신)."""
-    _text("pacs_top_clock", f"{datetime.now(_KST):%Y. %m. %d. %H:%M:%S}")
+    _text("pacs_top_clock", f"{datetime.now(KST):%Y. %m. %d. %H:%M:%S}")
 
 
-def _render_top(user: LayoutUser, page: str) -> None:
+def _render_top(user: CurrentUser, page: str) -> None:
     """상단 바: 경로, 시계, 역할·이름, 로그아웃 버튼."""
     st.html(_TOP_CSS)
     with st.container(key="pacs_top"):
@@ -465,7 +427,7 @@ def _render_logout_confirm() -> None:
             with st.container(key="pacs_top_modal_head", horizontal=True):
                 _text("pacs_top_modal_title", title)
                 st.button("확인창 닫기", key="pacs_top_modal_close", on_click=_close_logout)
-            _text("pacs_top_modal_body", "\n".join(lines).replace("\n", "  \n"))
+            _text("pacs_top_modal_body", "\n".join(lines))
             with st.container(key="pacs_top_modal_actions", horizontal=True):
                 st.button("취소", key="pacs_top_modal_cancel", on_click=_close_logout)
                 st.button(confirm_label, key="pacs_top_modal_confirm", on_click=_on_logout)
@@ -473,7 +435,7 @@ def _render_logout_confirm() -> None:
 
 def render(
     active: str | None, screens: Iterable[str] | None = None, *,
-    user: LayoutUser | None = None, page: str | None = None,
+    user: CurrentUser | None = None, page: str | None = None,
 ) -> str | None:
     """사이드바와 (user가 있으면) 상단 바를 그린다.
 
