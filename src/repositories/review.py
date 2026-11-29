@@ -70,8 +70,8 @@ def _query_by_case(collection: str, case_id: str, id_field: str, message: str) -
 def get_case_assignment(case_id: str) -> CaseAssignment | None:
     """현재 담당자 정보를 조회한다. 미배정이면 None.
 
-    사용처: services/review.py(배정·검토 권한, 재배정 확인), services/processing.py(처리·조회 권한),
-            ui/case_list.py(목록의 배정 완료·미배정 표시와 담당자 이름)
+    사용처: services/review.py(배정·검토 권한, 재배정 확인, get_assignees → 검사 목록의 내 담당·업무 현황),
+            services/processing.py(처리·조회 권한)
     """
     _validate_id(case_id)
     try:
@@ -130,7 +130,7 @@ def save_case_history(history: CaseHistory) -> None:
     """담당자 또는 상태 변경 이력을 새 문서로 저장한다 (created_at은 서버 시각). 같은 history_id가 있으면 ConflictError.
 
     사용처: services/review.assign_reviewer(배정 이력),
-            ui/review_assign.py save_history(저장하지 못한 배정 이력 다시 저장)
+            services/review.save_pending_history(저장하지 못한 배정 이력 다시 저장 ← ui/review_assign.py)
     """
     history_id, data = _split_id(history, "history_id")
     data["created_at"] = firestore.SERVER_TIMESTAMP
@@ -145,7 +145,7 @@ def save_case_history(history: CaseHistory) -> None:
 def list_case_history(case_id: str) -> list[CaseHistory]:
     """케이스의 담당자·상태 변경 이력을 시간 오름차순으로 반환한다. 없으면 빈 리스트.
 
-    사용처: services/review.list_case_history, ui/review_assign.py(배정 이력 창)
+    사용처: services/review.list_case_history (지금은 화면에서 쓰지 않음)
     """
     items = _query_by_case(_HISTORY_COLLECTION, case_id, "history_id", "변경 이력을 조회하지 못했습니다.")
     return cast(list[CaseHistory], _sorted_by_time(items, "history_id"))

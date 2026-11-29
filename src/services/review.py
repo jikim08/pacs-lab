@@ -181,7 +181,7 @@ def can_assign(uid: str) -> bool:
 def get_assignees(uid: str, case_ids: Iterable[str]) -> dict[str, str | None]:
     """케이스별 현재 담당자 UID {case_id: uid, 미배정이면 None}. 빈 ID는 건너뛴다.
 
-    사용처: ui/case_list.py 검사 목록 불러오기 (검토 배정 화면의 업무 현황·기존 담당자)
+    사용처: ui/components/exam_list.py 목록 불러오기 (검사 목록의 내 담당 탭, 검토 배정 화면의 업무 현황·기존 담당자)
     """
     try:
         access_policy.require_case_read(uid)
@@ -243,7 +243,7 @@ def save_pending_history(uid: str, history: CaseHistory) -> None:
     """assign_reviewer가 저장하지 못한 배정 이력을 다시 저장한다. 이미 저장돼 있으면 성공으로 본다.
 
     그래도 저장하지 못하면 HistoryNotSavedError (history를 계속 보관했다가 다음에 다시 시도).
-    사용처: ui/review_assign.py 배정 이력 창을 열 때, 다음 배정을 하기 전
+    사용처: ui/review_assign.py retry_pending_history (다음 배정을 하기 전)
     """
     _require_assigner(uid)
     if not isinstance(history, dict) or history.get("kind") != "ASSIGNMENT_CHANGED":
@@ -370,7 +370,7 @@ def list_review_records(uid: str, case_id: str) -> list[ReviewRecord]:
 def list_case_history(uid: str, case_id: str) -> list[CaseHistory]:
     """케이스의 담당자·상태 변경 이력을 시간 오름차순으로 반환한다.
 
-    사용처: ui/review_assign.py 배정 이력 창(ASSIGNMENT_CHANGED만 골라 표시)
+    사용처: 지금은 화면에서 쓰지 않음 (배정 이력 창은 삭제함. 이력 조회가 다시 필요할 때 쓴다)
     """
     case_id = _clean_id(case_id, "검사")
     _readable_case(uid, case_id)
