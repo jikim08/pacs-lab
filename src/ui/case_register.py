@@ -33,6 +33,7 @@ from src.ui.components.widgets import css_icon as _css_icon
 from src.ui.components.widgets import md as _md
 from src.ui.components.widgets import svg as _svg
 from src.ui.components.widgets import text as _text
+from src.ui.components.widgets import today as _today
 
 _logger = logging.getLogger(__name__)
 
@@ -255,7 +256,7 @@ def _dicom_age(age: object, birth_date: object, study_date: date | None) -> int 
     born = _dicom_date(birth_date)
     if born is None:
         return None
-    base = study_date or datetime.now(KST).date()
+    base = study_date or _today()
     years = base.year - born.year - ((base.month, base.day) < (born.month, born.day))
     return years if years >= 0 else None
 
@@ -426,7 +427,7 @@ def _age_from_birth(birth_date: object) -> int | None:
     born = _to_date(birth_date)
     if born is None:
         return None
-    today = datetime.now(KST).date()
+    today = _today()
     years = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
     return years if years >= 0 else None
 

@@ -6,6 +6,7 @@
 - case_history/{history_id} : 담당자·상태 변경 이력
 권한과 상태 규칙은 services/review.py에서 검사하고, 여기서는 저장과 조회만 한다.
 저장 시각(assigned_at, created_at, updated_at)은 저장할 때 Firebase 서버 시각(SERVER_TIMESTAMP)으로 넣는다.
+화면 시계용 서버 시각 조회(get_server_time)도 여기에 둔다.
 """
 
 from datetime import datetime
@@ -184,3 +185,24 @@ def change_status_with_history(history: CaseHistory) -> None:
         raise ConflictError("이미 저장된 변경 이력입니다.") from error
     except _STORAGE_ERRORS as error:
         raise StorageError("검사 상태와 변경 이력을 저장하지 못했습니다.") from error
+
+
+# ── 서버 시각 ────────────────────────────────────────────────────────────────
+
+# 서버 시각을 받으려고 읽기만 하는 문서 ID. 문서가 없어도 되고, 만들지 않는다
+_SERVER_TIME_DOCUMENT = "_server_time"
+
+
+def get_server_time() -> datetime:
+    """Firebase 서버의 현재 시각(UTC)을 반환한다. 아무것도 저장하지 않는다.
+
+    문서를 읽으면 서버가 읽은 시각(read_time)을 함께 보내 주므로, 없는 문서를 한 번 읽어 그 시각을 쓴다.
+    사용처: services/review.get_server_time (← ui/components/widgets.now: 상단 시계, 오늘 날짜)
+    """
+    try:
+        snapshot = get_db().collection(_ASSIGNMENTS_COLLECTION).document(_SERVER_TIME_DOCUMENT).get()
+    except _STORAGE_ERRORS as error:
+        raise StorageError("서버 시각을 조회하지 못했습니다.") from error
+    if not isinstance(snapshot.read_time, datetime):
+        raise StorageError("서버 시각을 조회하지 못했습니다.")
+    return snapshot.read_time

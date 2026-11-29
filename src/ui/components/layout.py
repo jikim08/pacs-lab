@@ -17,13 +17,12 @@ app.py가 화면 본문보다 먼저 render를 한 번 호출한다. 화면은 �
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from datetime import datetime
 from functools import lru_cache
 
 import streamlit as st
 
 from src.ui.components.user import USER_NAME_FALLBACK, CurrentUser, role_label
-from src.ui.components.widgets import ICON_CLOSE, KST, STROKE, css_icon, svg
+from src.ui.components.widgets import ICON_CLOSE, STROKE, css_icon, now, svg
 from src.ui.components.widgets import text as _text
 
 # ── 화면과 메뉴 ──────────────────────────────────────────────────────────────
@@ -422,7 +421,7 @@ def _on_logout() -> None:
 @st.fragment(run_every=1)
 def _render_clock() -> None:
     """상단 시계 (1초마다 이 부분만 갱신)."""
-    _text("pacs_top_clock", f"{datetime.now(KST):%Y. %m. %d. %H:%M:%S}")
+    _text("pacs_top_clock", f"{now():%Y. %m. %d. %H:%M:%S}")
 
 
 def _render_top(user: CurrentUser, page: str) -> None:

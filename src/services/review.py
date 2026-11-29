@@ -5,10 +5,12 @@
 - 상태가 바뀔 때마다 STATUS_CHANGED, 담당자가 바뀔 때마다 ASSIGNMENT_CHANGED 이력을 남긴다.
 - 권한 판단은 services/access_policy.py, 저장과 조회는 repositories/review.py가 맡는다.
 - 시각(배정·이력·메모·리포트)은 저장소가 저장할 때 Firebase 서버 시각(SERVER_TIMESTAMP)으로 넣는다.
+- 화면 시계용 서버 시각 조회(get_server_time)도 여기서 연결한다.
 '''
 
 import time
 from collections.abc import Iterable
+from datetime import datetime
 from typing import cast
 from uuid import uuid4
 
@@ -373,3 +375,13 @@ def list_case_history(uid: str, case_id: str) -> list[CaseHistory]:
     case_id = _clean_id(case_id, "검사")
     _readable_case(uid, case_id)
     return reviews.list_case_history(case_id)
+
+
+# ── 서버 시각 ────────────────────────────────────────────────────────────────
+
+def get_server_time() -> datetime:
+    """Firebase 서버의 현재 시각(UTC). 로그인한 화면이면 누구나 쓰므로 권한 검사는 없다. 실패: StorageError.
+
+    사용처: ui/components/widgets.now (상단 시계, 오늘 날짜)
+    """
+    return reviews.get_server_time()

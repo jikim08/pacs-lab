@@ -1,4 +1,4 @@
-"""화면 공통 도우미: 한국 시간, 글자 칸, SVG 아이콘, 등록일 달력 계산.
+"""화면 공통 도우미: 서버 시각(한국 시간), 글자 칸, SVG 아이콘, 등록일 달력 계산.
 
 검사 목록·검사 등록·검토 배정 화면과 공통 레이아웃이 함께 쓴다.
 """
@@ -7,13 +7,59 @@ from __future__ import annotations
 
 import base64
 import calendar
+import logging
 import re
+import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import streamlit as st
 
+from src.services import review as review_service
+
+_logger = logging.getLogger(__name__)
+
 # 한국 시간(UTC+9, 서머타임 없음). 서버 시간이 UTC여도 화면에는 한국 시간을 표시한다.
 KST = timezone(timedelta(hours=9), "KST")
+
+
+# ── 서버 시각 ────────────────────────────────────────────────────────────────
+
+CLOCK_SYNC_SECONDS = 600   # 서버 시각을 다시 맞추는 주기
+CLOCK_RETRY_SECONDS = 60   # 서버 시각을 읽지 못했을 때 다시 시도하는 주기
+
+# 서버 시각 − 이 PC 시각. 모든 사용자 화면이 함께 쓴다(서버 시각은 누구에게나 같다)
+_clock = {"offset": timedelta(0), "next_sync": 0.0}
+_clock_lock = threading.Lock()
+
+
+def _sync_clock() -> None:
+    started = datetime.now(timezone.utc)
+    try:
+        server = review_service.get_server_time()
+    except Exception:  # 시계 때문에 화면이 멈추지 않게: 이전 차이(처음이면 0)를 그대로 쓴다
+        _logger.warning("서버 시각을 읽지 못해 %s초 뒤 다시 시도합니다.", CLOCK_RETRY_SECONDS, exc_info=True)
+        _clock["next_sync"] = time.monotonic() + CLOCK_RETRY_SECONDS
+        return
+    ended = datetime.now(timezone.utc)
+    # 요청이 오가는 시간의 절반을 빼서 맞춘다
+    _clock["offset"] = server - (started + (ended - started) / 2)
+    _clock["next_sync"] = time.monotonic() + CLOCK_SYNC_SECONDS
+
+
+def now() -> datetime:
+    """지금 시각 (Firebase 서버 시각 기준, 한국 시간).
+
+    서버 시각은 처음과 10분마다 한 번만 읽고, 그 사이에는 이 PC 시각에 차이를 더해 계산한다.
+    읽지 못하면 이 PC 시각을 쓰고 1분 뒤 다시 시도한다.
+    """
+    # 다른 화면이 맞추는 중이면 기다리지 않고 이전 차이를 쓴다
+    if time.monotonic() >= _clock["next_sync"] and _clock_lock.acquire(blocking=False):
+        try:
+            _sync_clock()
+        finally:
+            _clock_lock.release()
+    return (datetime.now(timezone.utc) + _clock["offset"]).astimezone(KST)
 
 
 def clean(value: object) -> str:
@@ -87,8 +133,8 @@ WEEKDAY_LABELS = ("일", "월", "화", "수", "목", "금", "토")
 
 
 def today() -> date:
-    """오늘 (한국 시간)."""
-    return datetime.now(KST).date()
+    """오늘 (Firebase 서버 시각 기준, 한국 시간)."""
+    return now().date()
 
 
 def preset_range(days: int) -> tuple[date, date]:
