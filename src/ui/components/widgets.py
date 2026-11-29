@@ -127,14 +127,22 @@ ICON_MONTH_NEXT = svg(20, 20, f'<path d="M7.5 5L12.5 10L7.5 15" {_FIGMA_STROKE}/
 
 # ── 등록일 달력 계산 ─────────────────────────────────────────────────────────
 
-# 빠른 기간 버튼: (key 이름, 표시 글자, 오늘을 포함한 일수)
-CALENDAR_PRESETS = (("today", "오늘", 1), ("week", "최근 7일", 7), ("month", "최근 30일", 30))
+ALL_DATES_LABEL = "전체 기간"  # 등록일 기간 제한이 없을 때 표시
+# 빠른 기간 버튼: (key 이름, 표시 글자, 오늘을 포함한 일수. None이면 전체 기간)
+CALENDAR_PRESETS = (
+    ("today", "오늘", 1), ("week", "최근 7일", 7), ("month", "최근 30일", 30), ("all", ALL_DATES_LABEL, None),
+)
 WEEKDAY_LABELS = ("일", "월", "화", "수", "목", "금", "토")
 
 
 def today() -> date:
     """오늘 (Firebase 서버 시각 기준, 한국 시간)."""
     return now().date()
+
+
+def period_text(start: date | None, end: date | None, sep: str = " – ") -> str:
+    """등록일 기간 글자 (예: 2026.11.23 – 2026.11.29). 기간이 없으면 전체 기간."""
+    return f"{start:%Y.%m.%d}{sep}{end:%Y.%m.%d}" if start and end else ALL_DATES_LABEL
 
 
 def preset_range(days: int) -> tuple[date, date]:

@@ -3,8 +3,9 @@
 구성: 상태 카드, 검색 조건(환자·등록일·검사 장비·상태), 검사 표, 검사 상세 패널, 수정 확인창
 데이터: components.exam_list (검사 전체 = 상태 카드, 검색 결과 = 표)
 권한: 수정 버튼은 등록 담당자에게만 보이고, 본인이 등록한 미배정 검사에서만 누를 수 있다.
-내 담당 탭: 검토 담당자에게만 표 위에 [전체 | 내 담당] 탭이 보이고, 내 담당에는 자신에게 배정된 검사만 나온다.
-  처음에는 내 담당 탭, 등록일은 전체 기간(모든 검사)으로 열린다. 검색 조건은 두 탭에 함께 적용된다.
+검색 조건: 처음에는 모든 역할이 등록일 전체 기간(모든 검사)으로 열린다. 달력에서 전체 기간을 다시 고를 수 있다.
+내 담당 탭: 검토 담당자에게만 표 위에 [전체 | 내 담당] 탭이 보이고(처음에는 내 담당), 자신에게 배정된 검사만 나온다.
+  검색 조건은 두 탭에 함께 적용된다.
 
 app.py는 render(current_user)를 호출하고, 돌려받은 ExamListEvent로 화면을 옮긴다.
 - EVENT_OPEN_VIEWER(case_id): 영상 뷰어 / EVENT_EDIT(case_id): 검사 등록 화면의 수정 모드
@@ -35,6 +36,7 @@ from src.ui.components.exam_list import (
 from src.ui.components.exam_list import patient_meta as _patient_meta
 from src.ui.components.user import ROLE_REGISTRAR, ROLE_REVIEWER, CurrentUser
 from src.ui.components.widgets import (
+    ALL_DATES_LABEL,
     CALENDAR_PRESETS,
     ICON_CALENDAR,
     ICON_CLOSE,
@@ -50,6 +52,7 @@ from src.ui.components.widgets import calendar_weeks as _calendar_weeks
 from src.ui.components.widgets import css_icon as _css_icon
 from src.ui.components.widgets import md as _md
 from src.ui.components.widgets import month_start as _month_start
+from src.ui.components.widgets import period_text as _period_text
 from src.ui.components.widgets import preset_range as _preset_range
 from src.ui.components.widgets import shift_month as _shift_month
 from src.ui.components.widgets import svg as _svg
@@ -75,7 +78,7 @@ MSG_NO_SELECTION = "목록에서 검사를 선택하면 상세 정보가 표시�
 MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."
 MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 안전장치 (달력이 기간을 정렬함)
 MSG_NO_MINE = "배정된 검사가 없습니다."
-ALL_DATES_LABEL = "전체 기간"  # 등록일 기간 제한이 없을 때 표시
+_ALL_DATES = "all"  # 등록일 칸에 전체 기간을 적용했을 때의 값
 
 # ── 탭 (검토 담당자만) ───────────────────────────────────────────────────────
 
@@ -98,7 +101,6 @@ _CAL_MONTH_KEY = "_pacs_list_cal_month"
 
 _CONFIRM_KEY = "_pacs_list_confirm"  # 수정 확인창: ("edit", case_id)
 _TAB_KEY = "_pacs_list_tab"  # 고른 탭 (검토 담당자만)
-_ALL_DATES_KEY = "_pacs_list_all_dates"  # 기본 등록일이 전체 기간인지 (검토 담당자면 True)
 
 # 확인창 문구: 제목, 안내 두 줄, 확인 버튼 글자
 CONFIRM_TEXTS = {
@@ -316,61 +318,61 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_list_dates_button button:hover,
 .st-key-pacs_list_dates_box_open .st-key-pacs_list_dates_button button { border-color:#555 !important; }
 
-/* ── 등록일 달력: 등록일 칸과 같은 폭 ── */
+/* ── 등록일 달력: 등록일 칸(280)과 같은 폭, 글자는 검색 조건 줄과 같은 10~12 ── */
 .st-key-pacs_list_cal_backdrop {
   position:fixed !important; inset:0; z-index:30; width:100vw !important; height:100vh !important; opacity:0;
 }
 .st-key-pacs_list_cal_backdrop * { width:100% !important; height:100% !important; cursor:default !important; }
 .st-key-pacs_list_stage .st-key-pacs_list_cal {
   position:absolute !important; z-index:31; left:0; top:calc(100% + 6 * var(--u));
-  width:100% !important; min-width:0 !important; max-width:none !important;  /* 등록일 칸(280)과 같은 폭 */
-  padding:calc(20 * var(--u)) !important; gap:calc(16 * var(--u)) !important;
-  background:#fff; border:1px solid #dedede; border-radius:calc(8 * var(--u));
-  box-shadow:0 calc(8 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.12);
+  width:100% !important; min-width:0 !important; max-width:none !important;
+  padding:calc(14 * var(--u)) !important; gap:calc(10 * var(--u)) !important;
+  background:#fff; border:1px solid #e1e1e1; border-radius:calc(8 * var(--u));
+  box-shadow:0 calc(6 * var(--u)) calc(18 * var(--u)) rgba(0, 0, 0, 0.08);
   color:#252525; line-height:1.5;
 }
 .st-key-pacs_list_cal > div { width:100% !important; max-width:none !important; }
 /* 달력 안 버튼: 기본 모양 제거, 칸 채우기 (:where로 우선순위 낮춤) */
 .st-key-pacs_list_cal :where([data-testid="stElementContainer"], [data-testid="stButton"]) { width:100% !important; height:100% !important; }
-/* 버튼을 칸 위쪽에 맞춤 */
 .st-key-pacs_list_cal [data-testid="stButton"] { display:flex !important; line-height:0; }
 .st-key-pacs_list_cal button {
   width:100% !important; height:100% !important; min-height:0 !important; padding:0 !important;
-  border:0 !important; border-radius:calc(5 * var(--u)) !important; background:transparent !important; box-shadow:none !important;
+  border:0 !important; border-radius:calc(6 * var(--u)) !important; background:transparent !important; box-shadow:none !important;
   color:inherit !important; font-size:inherit !important; font-weight:inherit !important; line-height:1.5 !important;
 }
 .st-key-pacs_list_cal button p { font-size:inherit !important; font-weight:inherit !important; line-height:inherit !important; }
-/* 제목 줄: 15 Bold + 닫기 20×20 */
+/* 제목 줄: 12 Bold + 닫기 16×16 */
 .st-key-pacs_list_stage .st-key-pacs_list_cal_head { flex-wrap:nowrap !important; align-items:center !important; }
 .st-key-pacs_list_cal_head > div:first-child { flex:1 1 auto !important; min-width:0; }
-.st-key-pacs_list_cal_title { font-size:calc(15 * var(--u)); font-weight:700; color:#252525; }
+.st-key-pacs_list_cal_title { font-size:calc(12 * var(--u)); font-weight:700; color:#252525; }
 .st-key-pacs_list_cal_head > div:last-child, .st-key-pacs_list_cal_close {
-  flex:0 0 auto !important; width:calc(20 * var(--u)) !important; height:calc(20 * var(--u)) !important;
+  flex:0 0 auto !important; width:calc(16 * var(--u)) !important; height:calc(16 * var(--u)) !important;
 }
 .st-key-pacs_list_cal_close button, .st-key-pacs_list_cal_prev button, .st-key-pacs_list_cal_next button {
-  font-size:0 !important; background-position:center !important; background-size:calc(20 * var(--u)) !important;
-  background-repeat:no-repeat !important; cursor:pointer;
+  font-size:0 !important; background-position:center !important; background-size:calc(16 * var(--u)) !important;
+  background-repeat:no-repeat !important; cursor:pointer; opacity:0.75;
 }
+:is(.st-key-pacs_list_cal_close, .st-key-pacs_list_cal_prev, .st-key-pacs_list_cal_next) button:hover { opacity:1; }
 .st-key-pacs_list_cal_close button { background-image:@ICON_CLOSE@ !important; }
 .st-key-pacs_list_cal_close button p, .st-key-pacs_list_cal_prev button p, .st-key-pacs_list_cal_next button p { font-size:0 !important; }
-/* 시작일·종료일 칸: 143×59, 배경 #f5f5f5, 사이 8 */
-.st-key-pacs_list_stage .st-key-pacs_list_cal_range { flex-wrap:nowrap !important; gap:calc(8 * var(--u)) !important; }
+/* 시작일·종료일 칸: 배경 #f7f7f7, 사이 6 */
+.st-key-pacs_list_stage .st-key-pacs_list_cal_range { flex-wrap:nowrap !important; gap:calc(6 * var(--u)) !important; }
 .st-key-pacs_list_cal_range > div { flex:1 1 0 !important; min-width:0; }
 .st-key-pacs_list_stage [class*="st-key-pacs_list_cal_box_"] {
-  gap:calc(4 * var(--u)) !important; padding:calc(8 * var(--u)) calc(12 * var(--u)) !important;
-  background:#f5f5f5; border:1px solid #dedede; border-radius:calc(5 * var(--u));
+  gap:calc(1 * var(--u)) !important; padding:calc(6 * var(--u)) calc(10 * var(--u)) !important;
+  background:#f7f7f7; border:1px solid #ececec; border-radius:calc(6 * var(--u));
 }
-[class*="st-key-pacs_list_cal_boxlabel_"] { font-size:calc(11 * var(--u)); color:#626262; }
-[class*="st-key-pacs_list_cal_boxvalue_"] { font-size:calc(13 * var(--u)); font-weight:500; color:#252525; }
-/* 빠른 기간 버튼: 높이 32, 사이 6, 고른 버튼은 검정 */
-.st-key-pacs_list_stage .st-key-pacs_list_cal_presets { flex-wrap:nowrap !important; gap:calc(6 * var(--u)) !important; }
-.st-key-pacs_list_cal_presets > div { flex:0 0 auto !important; width:auto !important; }
-[class*="st-key-pacs_list_cal_preset_"] { width:auto !important; }
-[class*="st-key-pacs_list_cal_preset_"] :is([data-testid="stElementContainer"], [data-testid="stButton"]) { width:auto !important; }
+[class*="st-key-pacs_list_cal_boxlabel_"] { font-size:calc(10 * var(--u)); color:#858585; }
+[class*="st-key-pacs_list_cal_boxvalue_"] { font-size:calc(12 * var(--u)); font-weight:500; color:#252525; font-variant-numeric:tabular-nums; }
+/* 빠른 기간 버튼 4개: 폭 4등분, 높이 26, 고른 버튼은 검정 */
+.st-key-pacs_list_stage .st-key-pacs_list_cal_presets { flex-wrap:nowrap !important; gap:calc(4 * var(--u)) !important; }
+.st-key-pacs_list_cal_presets > div { flex:1 1 0 !important; width:auto !important; min-width:0 !important; }
+[class*="st-key-pacs_list_cal_preset_"] { width:100% !important; }
+[class*="st-key-pacs_list_cal_preset_"] :is([data-testid="stElementContainer"], [data-testid="stButton"]) { width:100% !important; }
 .st-key-pacs_list_cal [class*="st-key-pacs_list_cal_preset_"] button {
-  width:auto !important; height:calc(32 * var(--u)) !important; padding:0 calc(10 * var(--u)) !important;
-  border:1px solid #dedede !important; background:#fff !important; color:#252525 !important;
-  font-size:calc(13 * var(--u)) !important; font-weight:500 !important; cursor:pointer; white-space:nowrap;
+  width:100% !important; height:calc(26 * var(--u)) !important; padding:0 calc(4 * var(--u)) !important;
+  border:1px solid #e1e1e1 !important; background:#fff !important; color:#555 !important;
+  font-size:calc(11 * var(--u)) !important; font-weight:500 !important; cursor:pointer; white-space:nowrap;
 }
 .st-key-pacs_list_cal [class*="st-key-pacs_list_cal_preset_"] button:hover { background:#f5f5f5 !important; }
 .st-key-pacs_list_cal [class*="st-key-pacs_list_cal_preset_on_"] button {
@@ -379,46 +381,46 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 /* 구분선 */
 .st-key-pacs_list_cal_rule_top, .st-key-pacs_list_cal_rule_bottom {
   height:1px !important; min-height:1px; flex:0 0 auto !important; overflow:hidden;
-  background:#dedede; font-size:0 !important; line-height:0 !important;
+  background:#ececec; font-size:0 !important; line-height:0 !important;
 }
-/* 월 이동: 양 끝 20×20 화살표, 가운데 14 Bold */
+/* 월 이동: 양 끝 16×16 화살표, 가운데 12 Bold */
 .st-key-pacs_list_stage .st-key-pacs_list_cal_nav { flex-wrap:nowrap !important; align-items:center !important; justify-content:space-between !important; }
 .st-key-pacs_list_cal_nav > div { flex:0 0 auto !important; width:auto !important; }
 .st-key-pacs_list_cal_prev, .st-key-pacs_list_cal_next,
 :is(.st-key-pacs_list_cal_prev, .st-key-pacs_list_cal_next, .st-key-pacs_list_cal_close) :is([data-testid="stButton"], button) {
-  width:calc(20 * var(--u)) !important; height:calc(20 * var(--u)) !important;
+  width:calc(16 * var(--u)) !important; height:calc(16 * var(--u)) !important;
 }
 .st-key-pacs_list_cal_prev button { background-image:@ICON_MONTH_PREV@ !important; }
 .st-key-pacs_list_cal_next button { background-image:@ICON_MONTH_NEXT@ !important; }
-.st-key-pacs_list_cal_month { font-size:calc(14 * var(--u)); font-weight:700; color:#252525; white-space:nowrap; }
-/* 날짜 표: 요일 줄 높이 24, 날짜 칸은 폭을 7등분 × 높이 34, 줄 사이 4 */
-.st-key-pacs_list_stage .st-key-pacs_list_cal_grid { gap:calc(4 * var(--u)) !important; }
+.st-key-pacs_list_cal_month { font-size:calc(12 * var(--u)); font-weight:700; color:#252525; white-space:nowrap; }
+/* 날짜 표: 요일 줄 높이 20, 날짜 칸은 폭을 7등분 × 높이 28, 줄 사이 2 */
+.st-key-pacs_list_stage .st-key-pacs_list_cal_grid { gap:calc(2 * var(--u)) !important; }
 .st-key-pacs_list_stage :is(.st-key-pacs_list_cal_weekdays, [class*="st-key-pacs_list_cal_week_"]) { flex-wrap:nowrap !important; }
 :is(.st-key-pacs_list_cal_weekdays, [class*="st-key-pacs_list_cal_week_"]) > div { flex:1 1 0 !important; width:auto !important; min-width:0 !important; }
 [class*="st-key-pacs_list_cal_wd_"] {
-  width:100% !important; height:calc(24 * var(--u)) !important; flex:0 0 auto !important; display:flex !important;
-  flex-direction:column; justify-content:center; font-size:calc(11 * var(--u)); color:#626262;
+  width:100% !important; height:calc(20 * var(--u)) !important; flex:0 0 auto !important; display:flex !important;
+  flex-direction:column; justify-content:center; font-size:calc(10 * var(--u)); color:#858585;
 }
 [class*="st-key-pacs_list_cal_d_"] {
-  width:100% !important; height:calc(34 * var(--u)) !important; flex:0 0 auto !important;
-  border-radius:calc(5 * var(--u)); font-size:calc(12 * var(--u)); color:#626262;
+  width:100% !important; height:calc(28 * var(--u)) !important; flex:0 0 auto !important;
+  border-radius:calc(6 * var(--u)); font-size:calc(11 * var(--u)); color:#444; font-variant-numeric:tabular-nums;
 }
 [class*="st-key-pacs_list_cal_d_"] button { cursor:pointer; }
 [class*="st-key-pacs_list_cal_d_in_"]:hover, [class*="st-key-pacs_list_cal_d_out_"]:hover { background:#f5f5f5; }
-[class*="st-key-pacs_list_cal_d_out_"] { color:#a1a1a1; }
-[class*="st-key-pacs_list_cal_d_mid_"] { background:#f5f5f5; color:#252525; }
+[class*="st-key-pacs_list_cal_d_out_"] { color:#b5b5b5; }
+[class*="st-key-pacs_list_cal_d_mid_"] { background:#f2f2f2; color:#252525; }
 [class*="st-key-pacs_list_cal_d_sel_"] { background:#252525; color:#fff; font-weight:700; }
-/* 아래 줄: 고른 기간(11) + 적용 버튼(검정, 높이 42) */
+/* 아래 줄: 고른 기간(11) + 적용 버튼(검정, 높이 30) */
 .st-key-pacs_list_stage .st-key-pacs_list_cal_foot {
-  flex-wrap:nowrap !important; align-items:flex-start !important; justify-content:space-between !important; gap:calc(8 * var(--u)) !important;
+  flex-wrap:nowrap !important; align-items:center !important; justify-content:space-between !important; gap:calc(8 * var(--u)) !important;
 }
 .st-key-pacs_list_cal_foot > div { flex:0 1 auto !important; width:auto !important; min-width:0; }
-.st-key-pacs_list_cal_summary { font-size:calc(11 * var(--u)); color:#626262; }
+.st-key-pacs_list_cal_summary { font-size:calc(11 * var(--u)); color:#777; }
 .st-key-pacs_list_cal_apply { width:auto !important; flex:0 0 auto !important; }
 .st-key-pacs_list_cal_apply :is([data-testid="stElementContainer"], [data-testid="stButton"]) { width:auto !important; }
 .st-key-pacs_list_cal .st-key-pacs_list_cal_apply button {
-  width:auto !important; height:calc(42 * var(--u)) !important; padding:0 calc(16 * var(--u)) !important;
-  background:#252525 !important; color:#fff !important; font-size:calc(13 * var(--u)) !important; font-weight:500 !important; cursor:pointer;
+  width:auto !important; height:calc(30 * var(--u)) !important; padding:0 calc(14 * var(--u)) !important;
+  background:#252525 !important; color:#fff !important; font-size:calc(12 * var(--u)) !important; font-weight:500 !important; cursor:pointer;
 }
 .st-key-pacs_list_cal .st-key-pacs_list_cal_apply button:hover { background:#3a3a3a !important; }
 
@@ -716,8 +718,8 @@ def _select(case_id: str) -> None:
 
 
 def _default_condition() -> SearchFilter:
-    """기본 검색 조건: 검토 담당자는 전체 기간(모든 검사), 그 외는 최근 7일."""
-    return default_filter(all_dates=bool(st.session_state.get(_ALL_DATES_KEY)))
+    """기본 검색 조건: 모든 역할 전체 기간(모든 검사)."""
+    return default_filter(all_dates=True)
 
 
 def _current_tab(user: CurrentUser) -> str | None:
@@ -731,10 +733,6 @@ def _current_tab(user: CurrentUser) -> str | None:
 def _switch_tab(tab: str) -> None:
     st.session_state[_TAB_KEY] = tab
     st.session_state.pop(_SELECTED_KEY, None)
-
-
-def _dates_text(start: date | None, end: date | None, sep: str = " – ") -> str:
-    return f"{start:%Y.%m.%d}{sep}{end:%Y.%m.%d}" if start and end else ALL_DATES_LABEL
 
 
 def _filter_key(name: str) -> str:
@@ -755,8 +753,11 @@ def _normalize_dates(value: object) -> tuple[date, date] | None:
 
 
 def _pending_dates() -> tuple[date | None, date | None]:
-    """검색 전 등록일 칸의 기간 (고르지 않았으면 기본 조건: 최근 7일 또는 전체 기간 (None, None))."""
-    dates = _normalize_dates(st.session_state.get(_filter_key("dates")))
+    """검색 전 등록일 칸의 기간. 전체 기간이면 (None, None), 고르지 않았으면 기본 조건."""
+    value = st.session_state.get(_filter_key("dates"))
+    if value == _ALL_DATES:
+        return None, None
+    dates = _normalize_dates(value)
     if dates:
         return dates
     defaults = _default_condition()
@@ -795,8 +796,9 @@ def _cal_pick(day: date) -> None:
         state[_CAL_MONTH_KEY] = _month_start(day)  # 앞뒤 달 날짜면 그 달로
 
 
-def _cal_preset(days: int) -> None:
-    st.session_state[_CAL_DRAFT_KEY] = _preset_range(days)
+def _cal_preset(days: int | None) -> None:
+    """빠른 기간 버튼. days가 None이면 전체 기간."""
+    st.session_state[_CAL_DRAFT_KEY] = (None, None) if days is None else _preset_range(days)
     st.session_state[_CAL_MONTH_KEY] = _month_start(_today())
 
 
@@ -809,9 +811,9 @@ def _cal_apply() -> None:
     """고른 기간을 등록일 칸에 넣고 달력을 닫는다 (검색은 검색 버튼에서)."""
     state = st.session_state
     draft = state.get(_CAL_DRAFT_KEY)
-    if draft and draft[0] is not None:  # 날짜를 고르지 않았으면 그대로 둔다
+    if draft:
         start, end = draft
-        state[_filter_key("dates")] = (start, end or start)
+        state[_filter_key("dates")] = (start, end or start) if start else _ALL_DATES
     _cal_close()
 
 
@@ -904,7 +906,7 @@ def _render_calendar() -> None:
                     _text(f"pacs_list_cal_boxvalue_{name}", f"{value:%Y.%m.%d}" if value else "-")
         with st.container(key="pacs_list_cal_presets", horizontal=True):
             for name, label, days in CALENDAR_PRESETS:
-                active = (start, end) == _preset_range(days)
+                active = start is None if days is None else (start, end) == _preset_range(days)
                 with st.container(key=f"pacs_list_cal_preset_{'on' if active else 'off'}_{name}"):
                     st.button(label, key=f"pacs_list_cal_presetbtn_{name}", on_click=_cal_preset, args=(days,))
         _text("pacs_list_cal_rule_top", " ")
@@ -932,7 +934,7 @@ def _render_calendar() -> None:
         _text("pacs_list_cal_rule_bottom", " ")
         with st.container(key="pacs_list_cal_foot", horizontal=True):
             if start is None:
-                summary = f"{ALL_DATES_LABEL} · 날짜를 선택하세요"
+                summary = f"{ALL_DATES_LABEL} 선택"
             elif end is None or end == start:
                 summary = f"{start:%Y.%m.%d} 선택"
             else:
@@ -973,7 +975,7 @@ def _render_filters() -> None:
             # 등록일 칸: 누르면 달력이 열림
             with st.container(key=f"pacs_list_dates_box_{'open' if is_calendar_open else 'closed'}"):
                 st.button(
-                    _md(_dates_text(start, end, "  –  ")),
+                    _md(_period_text(start, end, "  –  ")),
                     key="pacs_list_dates_button",
                     width="stretch",
                     on_click=_cal_toggle,
@@ -991,7 +993,7 @@ def _render_filters() -> None:
 
 
 def _render_count(total: int, condition: SearchFilter) -> None:
-    parts = [_dates_text(condition.start, condition.end)]
+    parts = [_period_text(condition.start, condition.end)]
     if condition.query:
         parts.append(f"‘{condition.query}’")
     if condition.modality != ALL:
@@ -1101,7 +1103,6 @@ def render(user: CurrentUser) -> ExamListEvent | None:
     if notice:
         st.toast(notice)
 
-    st.session_state[_ALL_DATES_KEY] = is_reviewer(user)
     exams, _ = exam_list.get_exams(user)  # 상태 카드: 검사 전체 (두 탭 같음)
     condition = st.session_state.get(_APPLIED_FILTER_KEY) or _default_condition()
     found, search_failed = exam_list.search_exams(user, condition)  # 표: 검색 결과
