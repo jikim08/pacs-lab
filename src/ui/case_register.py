@@ -247,10 +247,10 @@ def _dicom_date(value: object) -> date | None:
 
 
 def _dicom_age(age: object, birth_date: object, study_date: date | None) -> int | None:
-    """PatientAge(예: "058Y"), 없으면 생년월일로 검사일 기준 만 나이."""
-    match = re.fullmatch(r"(\d{1,3})([DWMY])", _clean(age).upper())
+    """PatientAge(예: "058Y", 단위 없는 "51"은 년), 없으면 생년월일로 검사일 기준 만 나이."""
+    match = re.fullmatch(r"(\d{1,3})([DWMY]?)", _clean(age).upper())
     if match:
-        number, unit = int(match.group(1)), match.group(2)
+        number, unit = int(match.group(1)), match.group(2) or "Y"
         return number if unit == "Y" else 0
     born = _dicom_date(birth_date)
     if born is None:
