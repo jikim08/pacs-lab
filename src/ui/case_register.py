@@ -1,36 +1,18 @@
-"""PACS 검사 등록 화면.
+"""PACS 검사 등록 화면 (Figma 1440×960, key가 붙은 st.container + CSS 좌표).
 
-화면 요소와 입력 처리는 Streamlit 위젯으로 구성하고, 모양은 Figma 디자인(1440×960 기준)을 CSS로 맞춥니다.
-검사 목록 화면(case_list.py)과 같은 방식(key가 붙은 st.container + CSS 좌표)으로 만들었습니다.
+흐름: DICOM 불러오기 → 파일마다 정보 읽기·확인 → 첫 확인 영상의 환자·장비를 위 칸에 채움 → 검사명 입력 → 검사 등록
+저장: services.case.create_case(검사, 검사일 포함) + services.image.upload_original_image(영상)
+      성공하면 화면을 비우고 검사 목록으로 이동(EVENT_NAVIGATE)하고, 결과는 검사 목록에서 알림으로 띄운다.
+수정 모드: start_edit(edit_target_from_case(case, files)) 후 "수정 저장"을 누르면 EVENT_UPDATE (저장은 app.py)
+권한: 등록 담당자만 연다 (사이드바 메뉴 + 화면 입구에서 layout.can_open 확인).
 
-화면 흐름:
-1. "+ DICOM 불러오기"로 .dcm 파일을 한 번에 여러 개 추가합니다.
-2. 파일마다 DICOM 정보를 읽어 표에 표시하고, 첫 번째로 확인된 영상의 환자 정보·검사 장비를 위 칸에 채웁니다.
-   다른 환자의 영상은 "환자 불일치"로 표시하며, 표의 × 버튼으로 뺄 수 있습니다.
-3. 검사명을 직접 입력하면 "검사 등록" 버튼이 켜지고, 누르면 등록할 내용(CaseDraft)을 이벤트로 돌려줍니다.
-수정 모드(start_edit 후): 기존 검사 값이 채워진 같은 화면에서 검사명·영상을 고치고 "수정 저장"을 누릅니다.
-
-DICOM 사용 여부는 팀에서 아직 결정하지 않았습니다. DICOM 정보 읽기는 pydicom 라이브러리가 설치되어 있을 때만
-동작하고, 없으면 파일을 "확인 대기"로 표시합니다(requirements.txt에 pydicom 추가 필요).
-실제 저장(케이스 생성·파일 저장)은 아직 연결하지 않았고, app.py가 EVENT_SUBMIT 이벤트를 받아 처리합니다.
-케이스 생성은 ``services.case.create_case(**event.draft.case_create_args())``로 이어 붙이면 됩니다
-(DICOM 환자번호와 Firestore 환자 연결, 파일 저장·검사일 저장은 팀 결정 후 연결).
-
-app.py에서는 ``render(current_user)``를 호출하고, 반환된 ``RegisterEvent``로 화면 이동·등록을 처리합니다.
-왼쪽 사이드바(WORKSPACE 메뉴)는 이 화면이 그리지 않고, app.py가 공통 부품 ``components.sidebar.render``로 그립니다.
-current_user는 ``case_list.current_user_from_profile(session.get_current_user())``로 만듭니다.
-- ``start_edit(edit_target_from_case(case, files))``: 검사 목록의 수정 확인 후 호출. 기존 검사 정보가 채워진
-  수정 화면(제목 "검사 수정", 버튼 "수정 저장")이 되고, 수정 저장을 누르면 EVENT_UPDATE(draft.case_id 포함)를 돌려줍니다.
-- ``reset_state()``: 등록을 마친 뒤(저장 성공 후)와 다른 화면으로 이동할 때 호출. 입력한 검사명과 불러온 파일을 모두 지웁니다.
-  취소 버튼은 화면이 직접 지웁니다. 다른 화면으로 갈 때 지우지 않으면 Streamlit이 화면에 없는 입력칸 값만 지워서
-  불러온 파일만 남은 상태가 됩니다.
-- 로그아웃(EVENT_LOGOUT)은 팀의 ``session.logout()``으로 처리합니다. 세션 값을 모두 지우므로 reset_state()는 필요 없습니다.
-단독 실행하면 샘플 등록 담당자로 미리 볼 수 있고, 주소 끝에 ``?role=REVIEWER``처럼 역할을 붙이면 그 역할로 봅니다.
+app.py는 render(current_user)를 호출하고, 돌려받은 RegisterEvent로 화면 이동·수정 저장을 처리한다.
+- reset_state(): 다른 화면으로 갈 때 호출 (안 지우면 입력칸만 지워지고 불러온 파일이 남는다)
+- 수정 중이면 layout.render(..., page="검사 수정")으로 상단 바 이름을 바꾼다 (is_editing()).
 """
 
 from __future__ import annotations
 
-import base64
 import io
 import logging
 import re
@@ -41,80 +23,80 @@ from datetime import date, datetime
 import streamlit as st
 
 from src.config import MAX_IMAGE_SIZE_MB
-from src.ui.components.sidebar import SCREEN_CASE_LIST
-from src.ui.case_list import (
-    EVENT_LOGOUT,
-    EVENT_NAVIGATE,
-    KST,
-    ROLE_LABELS,
-    ROLE_REGISTRAR,
-    USER_NAME_FALLBACK,
-    CurrentUser,
-    current_user_from_profile,
-    role_label,
-)
+from src.exception import AppError
+from src.ui.components import exam_list, layout
+from src.ui.components.layout import SCREEN_CASE_LIST
+from src.ui.components.user import CurrentUser
+from src.ui.components.widgets import KST, STROKE
+from src.ui.components.widgets import clean as _clean
+from src.ui.components.widgets import css_icon as _css_icon
+from src.ui.components.widgets import md as _md
+from src.ui.components.widgets import svg as _svg
+from src.ui.components.widgets import text as _text
+from src.ui.components.widgets import today as _today
 
 _logger = logging.getLogger(__name__)
 
 # ── 업무 규칙 ────────────────────────────────────────────────────────────────
 
 DICOM_EXTENSIONS = ("dcm",)  # 불러올 수 있는 파일 확장자
-# 파일 하나의 최대 크기. 팀 공통 설정(src/config.py)을 그대로 써서 저장(file_storage)·영상 읽기(image_io)와 기준을 맞춥니다.
+# 파일 하나의 최대 크기 (팀 공통 설정 config.MAX_IMAGE_SIZE_MB)
 MAX_DICOM_FILE_MB = MAX_IMAGE_SIZE_MB
 MAX_EXAM_NAME_CHARS = 100
 
-# 표의 "상태" 칸에 표시하는 파일 상태입니다. 저장 대상은 FILE_OK(새 영상)와, 수정 화면의 FILE_SAVED(기존 영상)뿐입니다.
+# 파일 상태 (저장 대상은 FILE_OK와 수정 화면의 FILE_SAVED)
 FILE_OK = "확인 완료"
-FILE_MISMATCH = "환자 불일치"  # 기준 환자(첫 확인 영상, 수정 화면이면 기존 검사의 환자)와 환자번호가 다름
+FILE_MISMATCH = "환자 불일치"  # 기준 환자와 환자번호가 다름
 FILE_FAILED = "읽기 실패"  # DICOM 파일이 아니거나 손상됨
 FILE_TOO_LARGE = "크기 초과"
-FILE_PENDING = "확인 대기"  # DICOM을 읽을 라이브러리(pydicom)가 아직 없음
-FILE_SAVED = "등록됨"  # 수정 화면: 이미 저장되어 있는 영상
+FILE_UNSUPPORTED = "형식 미지원"  # 저장할 수 없는 영상 (여러 장·컬러·압축 등)
+FILE_SAVED = "등록됨"  # 수정 화면의 기존 영상
 
-# 제목 오른쪽 상태 배지 문구
-BADGE_NEW = "새 검사 · 등록 전"  # 불러온 영상이 없음 (디자인 초기 상태)
-BADGE_DRAFT = "새 검사 · 작성 중"  # 영상은 확인됐지만 검사명 등 입력이 남음
-BADGE_CHECK = "영상 확인 필요"  # 확인되지 않은 영상이 있음
-BADGE_READY = "등록 준비 완료"  # 검사 등록 버튼을 누를 수 있음
-BADGE_EDIT = "기존 검사 · 수정 중"  # 수정 화면: 아직 바뀐 내용이 없거나 입력이 남음
-BADGE_EDIT_READY = "수정 준비 완료"  # 수정 화면: 수정 저장 버튼을 누를 수 있음
+# 상태 배지
+BADGE_NEW = "새 검사 · 등록 전"  # 영상 없음
+BADGE_DRAFT = "새 검사 · 작성 중"  # 입력이 남음
+BADGE_CHECK = "영상 확인 필요"  # 문제 있는 영상이 있음
+BADGE_READY = "등록 준비 완료"
+BADGE_EDIT = "기존 검사 · 수정 중"
+BADGE_EDIT_READY = "수정 준비 완료"
 
-# ── 화면 이동·등록 이벤트 (render가 돌려주는 RegisterEvent.kind / target 값) ─────────
-# EVENT_NAVIGATE, EVENT_LOGOUT은 검사 목록 화면과 같은 값을 씁니다.
+# ── 화면 이동 이벤트 (RegisterEvent.kind) ─────────────────────────────────────
+EVENT_NAVIGATE = "navigate"  # 취소·등록 완료: target 화면으로 이동
 
-EVENT_SUBMIT = "submit_case"  # 검사 등록 버튼 (draft 포함)
-EVENT_UPDATE = "update_case"  # 수정 화면의 수정 저장 버튼 (draft.case_id에 수정할 검사)
-TARGET_CASE_LIST = SCREEN_CASE_LIST  # 검사 목록 화면 (취소 버튼). 사이드바의 화면 이름과 같은 값
+EVENT_UPDATE = "update_case"  # 수정 저장 (draft 포함)
+TARGET_CASE_LIST = SCREEN_CASE_LIST  # 검사 목록
 
 # ── 안내 문구 ────────────────────────────────────────────────────────────────
 
-MSG_NEED_REGISTRAR = "등록 담당자만 검사를 등록할 수 있습니다."
+MSG_NEED_REGISTRAR = "등록 담당자만 검사 등록 화면을 이용할 수 있습니다."
 MSG_NEED_FILES = "DICOM 영상을 불러오세요."
 MSG_FILES_TO_CHECK = "확인되지 않은 영상을 목록에서 빼 주세요."
 MSG_NEED_PATIENT = "영상에서 환자 정보(이름·환자번호·성별·나이)와 검사 장비를 모두 읽지 못했습니다."
 MSG_NEED_EXAM_NAME = "검사명을 입력하세요."
 MSG_DUPLICATE_FILE = "이미 추가한 파일은 제외했습니다: {names}"
-MSG_PENDING_READER = "DICOM 정보를 읽는 기능이 아직 준비되지 않았습니다."
+MSG_REGISTERED = "검사를 등록했습니다."
+MSG_UPLOAD_PARTIAL = "검사는 등록했지만 영상 {count}개를 저장하지 못했습니다: {names}"
+MSG_REGISTER_FAILED = "검사를 등록하지 못했습니다."
 MSG_NO_CHANGES = "바뀐 내용이 없습니다. 검사명이나 영상을 수정해 주세요."
 
-# ── 세션 상태 키 (모두 _STATE_PREFIX로 시작, reset_state가 한꺼번에 지움) ──────────
+# ── 세션 상태 키 (_STATE_PREFIX로 시작하는 키는 reset_state가 지움) ──────────────
 
 _STATE_PREFIX = "_pacs_reg_"
-_FILES_KEY = "_pacs_reg_files"  # 불러온 파일 목록 (DicomFile 튜플)
-_FORM_VERSION_KEY = "_pacs_reg_form_version"  # 입력칸을 비울 때 올리는 번호
-_UPLOAD_VERSION_KEY = "_pacs_reg_upload_version"  # 파일 선택 버튼을 비울 때 올리는 번호
-_NEXT_FILE_ID_KEY = "_pacs_reg_next_file_id"  # 불러온 파일마다 붙이는 번호(삭제 버튼 key에 사용)
-_SUBMIT_USER_KEY = "_pacs_reg_submit_user"  # 화면을 그린 사용자(검사 등록·수정 저장 버튼 콜백에서 권한을 다시 확인)
+_FILES_KEY = "_pacs_reg_files"  # 불러온 파일 (DicomFile 튜플)
+_FORM_VERSION_KEY = "_pacs_reg_form_version"  # 입력칸 초기화용 번호
+_UPLOAD_VERSION_KEY = "_pacs_reg_upload_version"  # 파일 선택칸 초기화용 번호
+_NEXT_FILE_ID_KEY = "_pacs_reg_next_file_id"  # 파일마다 붙이는 번호
+_SUBMIT_USER_KEY = "_pacs_reg_submit_user"  # 화면을 그린 사용자
 _EVENT_KEY = "_pacs_reg_event"
 _NOTICE_KEY = "_pacs_reg_notice"
-_EDIT_KEY = "_pacs_reg_edit"  # 수정 화면이면 수정할 검사(EditTarget), 새 검사 등록이면 없음
+_EDIT_KEY = "_pacs_reg_edit"  # 수정할 검사 (EditTarget)
 
 
 # ── 데이터 형식 ──────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class DicomFile:
-    """불러온 DICOM 파일 하나와 그 안에서 읽은 정보."""
+    """불러온 DICOM 파일 하나와 읽은 정보."""
 
     file_id: int
     file_name: str
@@ -128,12 +110,12 @@ class DicomFile:
     patient_id: str = ""  # 환자번호(PatientID)
     patient_sex: str = ""  # "남" / "여" / ""
     patient_age: int | None = None
-    saved_file_id: str = ""  # 이미 저장된 영상(FILE_SAVED)의 백엔드 files 문서 ID. 새로 불러온 영상은 ""
+    saved_file_id: str = ""  # 수정 화면의 기존 영상 files 문서 ID
 
 
 @dataclass(frozen=True)
 class EditTarget:
-    """수정할 기존 검사. 목록의 수정 확인 후 app.py가 백엔드 데이터로 만들어 start_edit()에 넘깁니다."""
+    """수정할 기존 검사 (start_edit에 넘김)."""
 
     case_id: str
     patient_name: str
@@ -144,59 +126,60 @@ class EditTarget:
     modality: str
     exam_date: date | None
     department_id: str
-    files: tuple[DicomFile, ...]  # 이미 저장된 영상(status FILE_SAVED)
+    files: tuple[DicomFile, ...]  # 기존 영상 (FILE_SAVED)
 
 
 @dataclass(frozen=True)
 class CaseDraft:
     """검사 등록·수정 저장 버튼을 눌렀을 때 저장할 내용(수정이면 case_id가 들어 있음).
 
-    팀 백엔드 services.case.create_case 인자와의 짝은 case_create_args()에 모아 두었습니다.
+    services.case.create_case 인자는 case_create_args()로 만듭니다.
     """
 
     patient_name: str
-    patient_id: str  # DICOM 환자번호(PatientID). create_case는 Firestore patients에 있는 ID만 받습니다.
+    patient_id: str  # DICOM 환자번호 (Firestore patients에 있어야 등록됨)
     patient_sex: str
     patient_age: int
-    exam_name: str  # create_case의 exam_info(검사 부가 정보)
-    modality: str  # create_case의 exam_type(검사 종류)
-    exam_date: date | None  # DICOM 검사일. create_case에 아직 exam_at 인자가 없어 저장되지 않습니다.
+    exam_name: str  # create_case의 exam_info
+    modality: str  # create_case의 exam_type
+    exam_date: date | None  # DICOM 검사일 (create_case의 exam_at)
     files: tuple[DicomFile, ...]
-    department_id: str = ""  # 등록 담당자의 소속 진료과(users 문서의 department_id). 비어 있으면 create_case가 거절합니다.
-    created_by: str = ""  # 등록 담당자 UID(로그인 사용자). 수정이면 수정한 사람
-    case_id: str = ""  # 수정이면 수정할 검사 ID, 새 검사 등록이면 ""
-    removed_file_ids: tuple[str, ...] = ()  # 수정 화면에서 뺀, 이미 저장돼 있던 영상의 files 문서 ID
+    department_id: str = ""  # 등록 담당자의 소속 진료과
+    created_by: str = ""  # 등록(수정)한 사용자 UID
+    case_id: str = ""  # 수정할 검사 ID (새 등록이면 "")
+    removed_file_ids: tuple[str, ...] = ()  # 수정 화면에서 뺀 기존 영상
 
     @property
     def new_files(self) -> tuple[DicomFile, ...]:
-        """새로 저장해야 하는 영상(이번에 불러온 영상). 이미 저장된 영상(FILE_SAVED)은 빠집니다."""
+        """새로 저장할 영상 (FILE_OK)."""
         return tuple(item for item in self.files if item.status == FILE_OK)
 
-    def case_create_args(self) -> dict[str, str]:
-        """services.case.create_case(**args)에 그대로 넘길 인자를 만듭니다(케이스 문서만, 파일 저장은 별도)."""
+    def case_create_args(self) -> dict[str, object]:
+        """services.case.create_case(**args) 인자 (영상 저장은 따로)."""
         return {
             "patient_id": self.patient_id,
             "department_id": self.department_id,
             "exam_type": self.modality,
             "exam_info": self.exam_name,
             "created_by": self.created_by,
+            "exam_at": self.exam_date,
         }
 
 
 @dataclass(frozen=True)
 class RegisterEvent:
-    """사용자가 화면을 이동하거나 등록하려 할 때 render가 돌려주는 값."""
+    """render가 돌려주는 화면 이동·수정 저장 요청."""
 
-    kind: str  # EVENT_NAVIGATE(취소 버튼) | EVENT_LOGOUT | EVENT_SUBMIT | EVENT_UPDATE
-    target: str | None = None  # EVENT_NAVIGATE일 때: TARGET_CASE_LIST
-    draft: CaseDraft | None = None  # EVENT_SUBMIT·EVENT_UPDATE일 때
+    kind: str  # EVENT_NAVIGATE(취소 버튼·등록 완료) | EVENT_UPDATE(수정 저장)
+    target: str | None = None  # EVENT_NAVIGATE일 때
+    draft: CaseDraft | None = None  # EVENT_UPDATE일 때
 
 
 @dataclass(frozen=True)
 class FormSummary:
-    """불러온 파일과 입력값으로 정한 화면 상태(채울 칸, 버튼 상태, 배지)."""
+    """화면 상태: 채울 환자 정보, 버튼 상태, 배지."""
 
-    patient: DicomFile | None  # 위 칸에 채울 환자 정보(새 등록: 첫 확인 영상, 수정: 기존 검사 값)
+    patient: DicomFile | None  # 위 칸에 채울 환자 (첫 확인 영상 또는 기존 검사)
     ok_count: int
     problem_count: int
     can_submit: bool
@@ -210,18 +193,23 @@ _SEX_LABELS = {"M": "남", "F": "여"}
 
 
 def read_dicom(file_name: str, data: bytes, file_id: int = 0) -> DicomFile:
-    """DICOM 파일의 정보(환자·검사 장비·검사일·시리즈·영상 수)를 읽습니다. 영상 픽셀은 읽지 않습니다."""
+    """DICOM 정보(환자·장비·검사일·시리즈·영상 수)를 읽고 저장할 수 있는 영상인지 확인한다 (decode_image)."""
+    import pydicom
+
+    from src.processing.image_io import decode_image
+
     if len(data) > MAX_DICOM_FILE_MB * 1024 * 1024:
         return DicomFile(file_id, file_name, data, FILE_TOO_LARGE)
-    try:
-        import pydicom  # 팀에서 DICOM 사용을 확정하면 requirements.txt에 추가합니다.
-    except ImportError:
-        return DicomFile(file_id, file_name, data, FILE_PENDING)
     try:
         ds = pydicom.dcmread(io.BytesIO(data), stop_before_pixels=True)
     except Exception:
         _logger.info("DICOM 파일을 읽지 못했습니다: %s", file_name, exc_info=True)
         return DicomFile(file_id, file_name, data, FILE_FAILED)
+    try:
+        decode_image(data)
+    except AppError:
+        _logger.info("저장할 수 없는 DICOM 영상입니다: %s", file_name, exc_info=True)
+        return DicomFile(file_id, file_name, data, FILE_UNSUPPORTED)
 
     study_date = _dicom_date(ds.get("StudyDate"))
     series = _clean(ds.get("SeriesDescription"))
@@ -243,10 +231,6 @@ def read_dicom(file_name: str, data: bytes, file_id: int = 0) -> DicomFile:
     )
 
 
-def _clean(value: object) -> str:
-    return "" if value is None else str(value).strip()
-
-
 def _positive_int(value: object) -> int | None:
     try:
         number = int(str(value).strip())
@@ -256,7 +240,7 @@ def _positive_int(value: object) -> int | None:
 
 
 def _dicom_date(value: object) -> date | None:
-    """DICOM 날짜("YYYYMMDD")를 date로 바꿉니다."""
+    """DICOM 날짜("YYYYMMDD") → date."""
     try:
         return datetime.strptime(_clean(value)[:8], "%Y%m%d").date()
     except ValueError:
@@ -264,24 +248,21 @@ def _dicom_date(value: object) -> date | None:
 
 
 def _dicom_age(age: object, birth_date: object, study_date: date | None) -> int | None:
-    """나이(PatientAge, 예: "058Y")를 쓰고, 없으면 생년월일로 검사일(없으면 오늘) 기준 만 나이를 계산합니다."""
-    match = re.fullmatch(r"(\d{1,3})([DWMY])", _clean(age).upper())
+    """PatientAge(예: "058Y", 단위 없는 "51"은 년), 없으면 생년월일로 검사일 기준 만 나이."""
+    match = re.fullmatch(r"(\d{1,3})([DWMY]?)", _clean(age).upper())
     if match:
-        number, unit = int(match.group(1)), match.group(2)
+        number, unit = int(match.group(1)), match.group(2) or "Y"
         return number if unit == "Y" else 0
     born = _dicom_date(birth_date)
     if born is None:
         return None
-    base = study_date or datetime.now(KST).date()
+    base = study_date or _today()
     years = base.year - born.year - ((base.month, base.day) < (born.month, born.day))
     return years if years >= 0 else None
 
 
 def check_same_patient(files: tuple[DicomFile, ...], reference_id: str | None = None) -> tuple[DicomFile, ...]:
-    """기준 환자와 환자번호가 다른 영상을 "환자 불일치"로 표시합니다(나머지는 그대로).
-
-    기준 환자: reference_id(수정 화면이면 기존 검사의 환자번호)가 있으면 그 번호, 없으면 먼저 확인된 영상.
-    """
+    """기준 환자(reference_id 또는 첫 확인 영상)와 환자번호가 다르면 "환자 불일치"로 표시한다."""
     checked = []
     for item in files:
         if item.status in (FILE_OK, FILE_MISMATCH):
@@ -298,22 +279,15 @@ def _with_status(item: DicomFile, status: str) -> DicomFile:
 
 # ── 화면 상태 계산 ───────────────────────────────────────────────────────────
 
-def summarize(
-    user: CurrentUser, files: tuple[DicomFile, ...], exam_name: str, edit: EditTarget | None = None,
-) -> FormSummary:
-    """불러온 파일과 검사명으로 위 칸에 채울 영상, 검사 등록 버튼 상태, 상태 배지를 정합니다.
-
-    edit가 있으면 수정 화면 기준으로 판단합니다(_summarize_edit).
-    """
+def summarize(files: tuple[DicomFile, ...], exam_name: str, edit: EditTarget | None = None) -> FormSummary:
+    """채울 환자 정보, 검사 등록 버튼 상태, 배지를 정한다 (수정 화면은 _summarize_edit)."""
     if edit is not None:
-        return _summarize_edit(user, files, exam_name, edit)
+        return _summarize_edit(files, exam_name, edit)
     ok_files = [item for item in files if item.status == FILE_OK]
     patient = ok_files[0] if ok_files else None
     problem_count = len(files) - len(ok_files)
 
-    if not is_registrar(user):
-        reason = MSG_NEED_REGISTRAR
-    elif not ok_files:
+    if not ok_files:
         reason = MSG_FILES_TO_CHECK if problem_count else MSG_NEED_FILES
     elif problem_count:
         reason = MSG_FILES_TO_CHECK
@@ -337,7 +311,7 @@ def summarize(
 
 
 def _edit_patient(edit: EditTarget) -> DicomFile:
-    """수정 화면 위 칸에 채울 환자·검사 정보(기존 검사 값)."""
+    """수정 화면 위 칸에 채울 기존 검사 값."""
     return DicomFile(
         file_id=0, file_name="", data=b"", status=FILE_SAVED, modality=edit.modality, study_date=edit.exam_date,
         patient_name=edit.patient_name, patient_id=edit.patient_id, patient_sex=edit.patient_sex,
@@ -349,11 +323,8 @@ def _saved_ids(files: tuple[DicomFile, ...]) -> set[str]:
     return {item.saved_file_id for item in files if item.status == FILE_SAVED}
 
 
-def _summarize_edit(user: CurrentUser, files: tuple[DicomFile, ...], exam_name: str, edit: EditTarget) -> FormSummary:
-    """수정 화면: 환자 정보는 기존 검사 값을 쓰고, 검사명이나 영상이 바뀌었을 때만 수정 저장을 허용합니다.
-
-    기존 검사에 영상이 없어도(아직 업로드 기능 전) 검사명만 고쳐 저장할 수 있습니다.
-    """
+def _summarize_edit(files: tuple[DicomFile, ...], exam_name: str, edit: EditTarget) -> FormSummary:
+    """수정 화면: 기존 검사 값을 쓰고, 검사명이나 영상이 바뀌었을 때만 수정 저장 가능."""
     usable = [item for item in files if item.status in (FILE_OK, FILE_SAVED)]
     problem_count = len(files) - len(usable)
     changed = (
@@ -361,9 +332,7 @@ def _summarize_edit(user: CurrentUser, files: tuple[DicomFile, ...], exam_name: 
         or _saved_ids(files) != _saved_ids(edit.files)
         or any(item.status == FILE_OK for item in files)
     )
-    if not is_registrar(user):
-        reason = MSG_NEED_REGISTRAR
-    elif problem_count:
+    if problem_count:
         reason = MSG_FILES_TO_CHECK
     elif not exam_name.strip():
         reason = MSG_NEED_EXAM_NAME
@@ -381,18 +350,10 @@ def _summarize_edit(user: CurrentUser, files: tuple[DicomFile, ...], exam_name: 
     return FormSummary(_edit_patient(edit), len(usable), problem_count, reason is None, reason, badge)
 
 
-def is_registrar(user: CurrentUser) -> bool:
-    return user.role == ROLE_REGISTRAR
-
-
 def build_draft(
     user: CurrentUser, files: tuple[DicomFile, ...], exam_name: str, edit: EditTarget | None = None,
 ) -> CaseDraft:
-    """확인된 영상·검사명과 로그인 사용자로 등록할 내용을 만듭니다(summarize의 can_submit이 True일 때 호출).
-
-    edit가 있으면 수정할 내용: 환자·장비·진료과는 기존 검사 값, files는 남겨 둔 기존 영상 + 새 영상,
-    removed_file_ids는 화면에서 뺀 기존 영상입니다.
-    """
+    """등록(수정)할 내용을 만든다 (can_submit일 때 호출). 수정이면 기존 검사 값 + 남긴 영상 + 뺀 영상."""
     if edit is not None:
         kept = tuple(item for item in files if item.status in (FILE_OK, FILE_SAVED))
         return CaseDraft(
@@ -426,10 +387,7 @@ def build_draft(
 
 
 def reset_state() -> None:
-    """이 화면이 세션에 저장한 값(검사명, 불러온 파일 등)을 모두 지웁니다(등록 완료 후·다른 화면으로 이동할 때 호출).
-
-    로그아웃할 때는 session.logout()이 세션 전체를 지우므로 따로 부르지 않아도 됩니다.
-    """
+    """이 화면의 세션 값(검사명, 불러온 파일 등)을 지운다."""
     for key in [k for k in st.session_state.keys() if str(k).startswith(_STATE_PREFIX)]:
         del st.session_state[key]
 
@@ -443,7 +401,7 @@ def _editing() -> EditTarget | None:
 
 
 def _patient_reference() -> str | None:
-    """환자 일치 확인의 기준 환자번호. 수정 화면이면 기존 검사의 환자번호입니다."""
+    """환자 일치 확인 기준 (수정 화면이면 기존 검사의 환자번호)."""
     edit = _editing()
     return edit.patient_id if edit else None
 
@@ -454,7 +412,7 @@ _SEX_FROM_BACKEND = {"M": "남", "MALE": "남", "남": "남", "남성": "남", "
 
 
 def _to_date(value: object) -> date | None:
-    """Firestore 시각·날짜 값(또는 ISO 글자)을 한국 날짜로 바꿉니다. 알 수 없으면 None입니다."""
+    """Firestore 시각·날짜(또는 ISO 글자) → 한국 날짜. 알 수 없으면 None."""
     if isinstance(value, str):
         try:
             value = datetime.fromisoformat(value.strip())
@@ -469,18 +427,13 @@ def _age_from_birth(birth_date: object) -> int | None:
     born = _to_date(birth_date)
     if born is None:
         return None
-    today = datetime.now(KST).date()
+    today = _today()
     years = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
     return years if years >= 0 else None
 
 
 def edit_target_from_case(case: Mapping[str, object], files: Iterable[Mapping[str, object]] = ()) -> EditTarget:
-    """백엔드 데이터로 수정할 검사(EditTarget)를 만듭니다. 데이터베이스는 조회하지 않습니다.
-
-    - case: services.case.get_case_detail()이 돌려준 값(케이스 + "patient" + "department")
-    - files: repositories.image.list_case_files(case_id, "ORIGINAL")이 돌려준 파일 정보 목록
-    case_id가 없으면 ValueError를 냅니다.
-    """
+    """get_case_detail 결과(case)와 원본 영상 목록(files)으로 EditTarget을 만든다. case_id가 없으면 ValueError."""
     case_id = _clean(case.get("case_id"))
     if not case_id:
         raise ValueError("수정할 검사의 case_id가 없습니다.")
@@ -514,56 +467,33 @@ def edit_target_from_case(case: Mapping[str, object], files: Iterable[Mapping[st
 
 
 def start_edit(target: EditTarget) -> None:
-    """검사 등록 화면을 수정 화면으로 준비합니다(기존 값 채우기). 다음 render()부터 수정 화면이 그려집니다.
-
-    작성 중이던 새 검사 내용은 지웁니다. 수정을 마치거나 취소하면 reset_state()로 새 검사 등록 화면으로 돌아갑니다.
-    """
+    """수정 화면으로 준비한다 (작성 중이던 내용은 지우고 기존 값을 채움)."""
     reset_state()
     state = st.session_state
     state[_EDIT_KEY] = target
     state[_FILES_KEY] = target.files
     state[_NEXT_FILE_ID_KEY] = len(target.files) + 1
-    state[_form_key("exam_name")] = target.exam_name  # 검사명 입력칸에 기존 검사명을 미리 넣어 둠
+    state[_form_key("exam_name")] = target.exam_name  # 기존 검사명
 
 
 def is_editing() -> bool:
-    """지금 검사 등록 화면이 수정 화면인지 알려 줍니다."""
+    """수정 화면인지."""
     return _editing() is not None
 
 
-# ── 아이콘 (Figma에서 받은 SVG) ──────────────────────────────────────────────
+# ── 아이콘 (Figma SVG) ───────────────────────────────────────────────────────
 
-def _svg(width: float, height: float, body: str) -> str:
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" fill="none">{body}</svg>'
-    )
-
-
-_STROKE = 'stroke-linecap="round" stroke-linejoin="round"'
-_ICON_CHEVRON_RIGHT = _svg(16, 16, f'<path d="M6 4L10 8L6 12" stroke-width="1.6" {_STROKE} stroke="#999999"/>')
-_ICON_LOGOUT = _svg(16, 16, (
-    '<path d="M7.5 2.5H2.5V13.5H7.5M7.5 8H13.5M10.5 11L13.5 8L10.5 5" stroke-width="1.6" stroke="#555555"/>'
-))
-# 환자 정보 카드의 기본 얼굴(104×104)
+# 환자 카드의 기본 얼굴
 _ICON_AVATAR = _svg(104, 104, (
     '<circle cx="52" cy="52" r="52" fill="#F4F6F9"/>'
     '<circle cx="52" cy="39" r="16" fill="#A9B4C2"/>'
     '<rect x="22" y="61" width="60" height="30" rx="15" fill="#A9B4C2"/>'
 ))
 # 파일 줄의 삭제(×) 버튼
-_ICON_REMOVE = _svg(16, 16, f'<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke-width="1.6" {_STROKE} stroke="#8A96A5"/>')
+_ICON_REMOVE = _svg(16, 16, f'<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke-width="1.6" {STROKE} stroke="#8A96A5"/>')
 
 
-def _css_icon(svg: str) -> str:
-    """CSS background-image에 넣을 수 있는 data URI를 만듭니다."""
-    return "url('data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii") + "')"
-
-
-# ── 화면 배치 CSS ────────────────────────────────────────────────────────────
-# 모든 크기는 화면 높이에 비례하는 --u(= 화면 높이 / 960) 단위이고, 좌표는 Figma 레이어 값을 그대로 씁니다.
-# 화면이 디자인(1440)보다 넓으면 카드 너비가 늘어나고, 오른쪽 요소는 오른쪽 끝을 기준으로 붙습니다.
-# 상단 바는 검사 목록 화면과 같은 모양입니다(key 이름만 pacs_reg_로 다름). 왼쪽 사이드바는 components/sidebar.py
+# ── 화면 배치 CSS (--u = 화면 높이 / 960, 좌표는 Figma 값) ────────────────────
 
 _STYLE = """
 <style>
@@ -571,7 +501,7 @@ _STYLE = """
 
 html, body, .stApp, .stMain { background:#f7f8fa !important; }
 
-/* 처리 중 화면(검사 목록 화면과 같음): 실행이 0.4초 넘게 걸리면 화면을 살짝 회색으로 덮고 가운데에 회전 표시를 띄웁니다. */
+/* 처리 중: 0.4초 넘게 걸리면 회색으로 덮고 회전 표시 */
 [data-testid="stApp"][data-test-script-state="running"]::before,
 [data-testid="stApp"][data-test-script-state="running"]::after {
   content:''; position:fixed; z-index:1000000; visibility:hidden; opacity:0;
@@ -597,7 +527,7 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 }
 .st-key-pacs_reg_stage * { box-sizing:border-box; }
 
-/* Streamlit 요소의 기본 간격·여백·글꼴을 없애고, 아래에서 지정한 값만 쓰게 합니다. */
+/* Streamlit 기본 간격·여백·글꼴 제거 */
 .st-key-pacs_reg_stage [data-testid="stVerticalBlock"],
 .st-key-pacs_reg_stage [data-testid="stHorizontalBlock"] { gap:0 !important; }
 .st-key-pacs_reg_stage [data-testid="stElementContainer"] { margin:0 !important; }
@@ -616,15 +546,13 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 .st-key-pacs_reg_stage button:focus-visible { outline:2px solid #3266c3 !important; outline-offset:2px; }
 
 /* 절대 좌표로 배치하는 블록 */
-.st-key-pacs_reg_header, .st-key-pacs_reg_main,
-.st-key-pacs_reg_clock, .st-key-pacs_reg_logout, .st-key-pacs_reg_title,
+.st-key-pacs_reg_main, .st-key-pacs_reg_title,
 .st-key-pacs_reg_info, .st-key-pacs_reg_dicom, .st-key-pacs_reg_upload, .st-key-pacs_reg_thead,
 .st-key-pacs_reg_rows, .st-key-pacs_reg_empty, .st-key-pacs_reg_cancel, .st-key-pacs_reg_submit,
 [class*="st-key-pacs_reg_field_"] {
   position:absolute !important;
 }
-/* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
-.st-key-pacs_reg_crumb_home, .st-key-pacs_reg_crumb_page, .st-key-pacs_reg_user,
+/* 절대 좌표 글자 칸: 내용 너비, 한 줄 */
 [class*="st-key-pacs_reg_badge_"], .st-key-pacs_reg_info_title, .st-key-pacs_reg_required, .st-key-pacs_reg_help,
 .st-key-pacs_reg_dicom_title, .st-key-pacs_reg_count, .st-key-pacs_reg_dicom_sub,
 [class*="st-key-pacs_reg_th_"], [class*="st-key-pacs_reg_cfile_"], [class*="st-key-pacs_reg_cseries_"],
@@ -633,46 +561,6 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
   position:absolute !important; width:auto !important; white-space:nowrap;
 }
 
-/* ── 상단 바 (64 높이, 검사 목록 화면과 같음) ── */
-.st-key-pacs_reg_header {
-  left:calc(204 * var(--u)); right:0; top:0; height:calc(64 * var(--u));
-  width:auto !important; background:#fff; border-bottom:1px solid #e5e5e5;
-}
-.st-key-pacs_reg_crumb_home {
-  left:calc(32 * var(--u)); top:calc(23 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#777;
-}
-.st-key-pacs_reg_crumb_page {
-  left:calc(143 * var(--u)); top:calc(23 * var(--u));
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222;
-}
-.st-key-pacs_reg_crumb_page::before {
-  content:''; position:absolute; left:calc(-27 * var(--u)); top:calc(1 * var(--u));
-  width:calc(16 * var(--u)); height:calc(16 * var(--u)); background:@ICON_CHEVRON_RIGHT@ center / contain no-repeat;
-}
-.st-key-pacs_reg_user { left:calc(100% - 242 * var(--u)); top:calc(15 * var(--u)); overflow:visible; }
-.st-key-pacs_reg_user::before {
-  content:''; position:absolute; left:calc(-36 * var(--u)); top:calc(6 * var(--u));
-  width:1px; height:calc(22 * var(--u)); background:#e5e5e5;
-}
-.st-key-pacs_reg_user_role { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#777; }
-.st-key-pacs_reg_user_name {
-  margin-top:calc(-1 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#222;
-}
-.st-key-pacs_reg_user_role, .st-key-pacs_reg_user_name { max-width:calc(160 * var(--u)); }
-.st-key-pacs_reg_user_role p, .st-key-pacs_reg_user_name p { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.st-key-pacs_reg_clock {
-  right:calc(303 * var(--u)); top:calc(23 * var(--u)); width:auto !important; text-align:right; white-space:nowrap;
-  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#666; font-variant-numeric:tabular-nums;
-}
-.st-key-pacs_reg_logout { right:calc(31 * var(--u)); top:calc(18 * var(--u)); width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)); }
-.st-key-pacs_reg_logout button {
-  width:calc(28 * var(--u)) !important; height:calc(28 * var(--u)) !important; min-height:0 !important; padding:0 !important;
-  border:0 !important; border-radius:calc(4 * var(--u)) !important; box-shadow:none !important;
-  background:transparent @ICON_LOGOUT@ center / calc(16 * var(--u)) no-repeat !important;
-}
-.st-key-pacs_reg_logout button:hover { background-color:#f2f2f2 !important; }
-.st-key-pacs_reg_logout button p { font-size:0 !important; }
-
 /* ── 본문 (상단 바 아래, 사이드바 오른쪽. 배경 #f7f8fa) ── */
 .st-key-pacs_reg_main {
   left:calc(204 * var(--u)); right:0; top:calc(64 * var(--u)); bottom:0; width:auto !important; background:#f7f8fa;
@@ -680,8 +568,7 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 .st-key-pacs_reg_title { left:calc(32 * var(--u)); top:calc(24 * var(--u)); width:auto !important; white-space:nowrap; }
 .st-key-pacs_reg_title_text { font-size:calc(26 * var(--u)); line-height:calc(39 * var(--u)); font-weight:700; color:#1d1d1d; }
 .st-key-pacs_reg_subtitle { margin-top:calc(5 * var(--u)); font-size:calc(13 * var(--u)); line-height:calc(20 * var(--u)); color:#626c79; }
-/* 상태 배지: 높이 30, 최소 너비 158, 오른쪽 끝에서 32. key에 상태 종류(new / draft / check / ready)가 들어갑니다.
-   수정 화면 배지는 같은 모양을 씁니다(수정 중 = draft, 수정 준비 완료 = ready). */
+/* 상태 배지 (key: new / draft / check / ready, 수정 화면도 같은 모양) */
 [class*="st-key-pacs_reg_badge_"] {
   right:calc(32 * var(--u)); top:calc(36 * var(--u)); min-width:calc(158 * var(--u)); height:calc(30 * var(--u));
   display:flex !important; align-items:center; justify-content:center; padding:0 calc(20 * var(--u));
@@ -772,7 +659,7 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 .st-key-pacs_reg_dicom_sub {
   left:calc(23 * var(--u)); top:calc(48 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#626c79;
 }
-/* DICOM 불러오기 버튼: 166×40 파란 버튼. Streamlit 파일 선택 칸을 버튼 모양으로 바꿉니다(누르면 파일 선택 창). */
+/* DICOM 불러오기: 파일 선택칸을 파란 버튼 모양으로 */
 .st-key-pacs_reg_upload {
   right:calc(23 * var(--u)); top:calc(21 * var(--u)); width:calc(166 * var(--u)) !important; height:calc(40 * var(--u));
 }
@@ -796,11 +683,8 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 }
 .st-key-pacs_reg_upload [data-testid="stFileUploaderFile"], .st-key-pacs_reg_upload [data-testid="stFileUploaderPagination"],
 .st-key-pacs_reg_upload [data-testid="stFileUploaderDeleteBtn"] { display:none !important; }
-/* 등록 담당자가 아니면 비활성(검사 등록 버튼의 비활성 색과 같음) */
-.st-key-pacs_reg_upload [data-testid="stFileUploaderDropzone"][aria-disabled="true"] { background:#dfe7f2 !important; cursor:not-allowed; }
-.st-key-pacs_reg_upload [data-testid="stFileUploaderDropzone"][aria-disabled="true"]::after { color:#687c98; }
 
-/* 파일 표 머리줄: 위 87, 높이 40. 칸 위치는 표 너비에 대한 비율(디자인 1170 기준 24, 510, 660, 850, 1020) */
+/* 파일 표 머리줄 (칸 위치는 표 너비 비율) */
 .st-key-pacs_reg_thead {
   left:0; right:0; top:calc(87 * var(--u)); height:calc(40 * var(--u)); width:auto !important;
   background:#f4f6f9; border-top:1px solid #dee3e9; border-bottom:1px solid #dee3e9;
@@ -838,7 +722,7 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 [class*="st-key-pacs_reg_cmod_"], [class*="st-key-pacs_reg_cdate_"], [class*="st-key-pacs_reg_ccount_"] {
   top:calc(17 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#333; font-variant-numeric:tabular-nums;
 }
-/* 파일 상태 배지: key에 상태 종류(ok / bad / wait / saved)가 들어갑니다. saved는 수정 화면의 기존 영상(등록됨). */
+/* 파일 상태 배지 (key: ok / bad / saved) */
 [class*="st-key-pacs_reg_cstatus_"] {
   top:calc(14 * var(--u)); height:calc(24 * var(--u)); display:flex !important; flex-direction:column; justify-content:center;
   padding:0 calc(10 * var(--u)); border-radius:calc(12 * var(--u));
@@ -846,7 +730,6 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 }
 [class*="st-key-pacs_reg_cstatus_ok_"] { background:#edf3fc; color:#3266c3; }
 [class*="st-key-pacs_reg_cstatus_bad_"] { background:#fdeeee; color:#c43c3c; }
-[class*="st-key-pacs_reg_cstatus_wait_"] { background:#f4f6f9; color:#626c79; }
 [class*="st-key-pacs_reg_cstatus_saved_"] { background:#f2f2f2; color:#444; }
 /* 줄 오른쪽 끝 삭제(×) 버튼: 28×28 */
 [class*="st-key-pacs_reg_remove_"] {
@@ -882,7 +765,7 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
   font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#626c79;
 }
 
-/* ── 하단: 구분선(y 802) + 취소(88×42) · 검사 등록(수정 화면은 "수정 저장", 120×42) 버튼 ── */
+/* ── 하단: 취소 · 검사 등록(수정 저장) 버튼 ── */
 .st-key-pacs_reg_main::after {
   content:''; position:absolute; left:calc(32 * var(--u)); right:calc(32 * var(--u)); top:calc(802 * var(--u));
   height:1px; background:#dee3e9;
@@ -911,9 +794,7 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
 """
 
 _STYLE = (
-    _STYLE.replace("@ICON_CHEVRON_RIGHT@", _css_icon(_ICON_CHEVRON_RIGHT))
-    .replace("@ICON_LOGOUT@", _css_icon(_ICON_LOGOUT))
-    .replace("@ICON_AVATAR@", _css_icon(_ICON_AVATAR))
+    _STYLE.replace("@ICON_AVATAR@", _css_icon(_ICON_AVATAR))
     .replace("@ICON_REMOVE@", _css_icon(_ICON_REMOVE))
 )
 
@@ -925,7 +806,7 @@ def _emit(kind: str, target: str | None = None, draft: CaseDraft | None = None) 
 
 
 def _form_key(name: str) -> str:
-    # 입력칸을 비우기 위해, 칸의 key에 번호를 붙여 새 칸으로 다시 만듭니다(검사 목록의 검색 칸과 같은 방식).
+    # 입력칸을 비우려고 key에 번호를 붙인다
     return f"_pacs_reg_{name}_{st.session_state.get(_FORM_VERSION_KEY, 0)}"
 
 
@@ -934,7 +815,7 @@ def _upload_key() -> str:
 
 
 def _on_upload() -> None:
-    """파일 선택 창에서 고른 파일을 목록에 더하고, 파일 선택 칸은 비웁니다(다음에 또 고를 수 있게)."""
+    """고른 파일을 목록에 더하고 파일 선택칸은 비운다."""
     state = st.session_state
     picked = state.get(_upload_key()) or []
     current = list(_files())
@@ -960,55 +841,60 @@ def _remove_file(file_id: int) -> None:
 
 
 def _on_cancel() -> None:
-    """입력한 내용을 지우고 검사 목록으로 돌아갑니다."""
+    """취소: 입력을 지우고 검사 목록으로."""
     reset_state()
     _emit(EVENT_NAVIGATE, TARGET_CASE_LIST)
 
 
 def _on_submit(exam_key: str) -> None:
+    """검사 등록: 저장하고 검사 목록으로 이동. 수정 저장: EVENT_UPDATE를 app.py로 보냄."""
     files = _files()
     exam_name = str(st.session_state.get(exam_key) or "")
-    # 버튼이 눌린 시점의 값으로 한 번 더 확인합니다(화면 표시 후 값이 바뀌었을 수 있음).
+    # 누른 시점의 값으로 한 번 더 확인
     user = st.session_state.get(_SUBMIT_USER_KEY)
     edit = _editing()
-    if user is None or not summarize(user, files, exam_name, edit).can_submit:
+    if user is None or not summarize(files, exam_name, edit).can_submit:
         return
-    _emit(EVENT_UPDATE if edit else EVENT_SUBMIT, draft=build_draft(user, files, exam_name, edit))
+    draft = build_draft(user, files, exam_name, edit)
+    if edit:
+        _emit(EVENT_UPDATE, draft=draft)
+        return
+    try:
+        failed = register_case(user, draft)
+    except (AppError, PermissionError) as error:
+        st.session_state[_NOTICE_KEY] = str(error) or MSG_REGISTER_FAILED  # 화면은 그대로 두고 다시 시도
+        return
+    except Exception:
+        _logger.exception("검사 등록 실패")
+        st.session_state[_NOTICE_KEY] = MSG_REGISTER_FAILED
+        return
+    exam_list.refresh_exams()
+    reset_state()
+    message = MSG_UPLOAD_PARTIAL.format(count=len(failed), names=", ".join(failed)) if failed else MSG_REGISTERED
+    layout.notify(message, TARGET_CASE_LIST)  # 검사 목록이 열릴 때 띄움
+    _emit(EVENT_NAVIGATE, TARGET_CASE_LIST)
+
+
+def register_case(user: CurrentUser, draft: CaseDraft) -> list[str]:
+    """검사를 만들고(create_case) 영상을 저장한다(upload_original_image). 저장 못 한 파일 이름을 돌려준다.
+
+    검사 저장 실패는 그대로 올린다. 검사를 되돌리는 함수가 없어 영상 실패는 검사를 남기고 알려 준다.
+    """
+    from src.services.case import create_case
+    from src.services.image import upload_original_image
+
+    case_id = create_case(**draft.case_create_args())
+    failed = []
+    for item in draft.files:
+        try:
+            upload_original_image(user.uid, case_id, item.file_name, item.data)
+        except Exception:
+            _logger.exception("영상 저장 실패: %s", item.file_name)
+            failed.append(item.file_name)
+    return failed
 
 
 # ── 화면 그리기 ──────────────────────────────────────────────────────────────
-
-# Markdown 기호를 글자 그대로 보이게 하기 위해 앞에 \를 붙일 문자들입니다(검사 목록 화면과 같음).
-_MARKDOWN_SYMBOLS = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$=&^])")
-
-
-def _md(text: object) -> str:
-    return _MARKDOWN_SYMBOLS.sub(r"\\\1", str(text))
-
-
-def _text(key: str, body: object, align: str = "left") -> None:
-    """글자 한 덩어리를 표시합니다. 글꼴·색·위치는 key 이름으로 위의 CSS가 정합니다."""
-    with st.container(key=key):
-        st.markdown("  \n".join(_md(line) for line in str(body).split("\n")), text_alignment=align)
-
-
-@st.fragment(run_every=1)
-def _render_clock() -> None:
-    """상단 바의 실시간 시계. 1초마다 이 부분만 다시 그립니다."""
-    _text("pacs_reg_clock", f"{datetime.now(KST):%Y. %m. %d. %H:%M:%S}")
-
-
-def _render_header(user: CurrentUser, editing: bool = False) -> None:
-    with st.container(key="pacs_reg_header"):
-        _text("pacs_reg_crumb_home", "워크스페이스")
-        _text("pacs_reg_crumb_page", "검사 수정" if editing else "검사 등록")
-        with st.container(key="pacs_reg_user"):
-            _text("pacs_reg_user_role", role_label(user))
-            _text("pacs_reg_user_name", user.name or USER_NAME_FALLBACK)
-        _render_clock()
-        with st.container(key="pacs_reg_logout"):
-            st.button("로그아웃", key="pacs_reg_logout_button", on_click=_emit, args=(EVENT_LOGOUT,))
-
 
 def _render_title(summary: FormSummary, editing: bool = False) -> None:
     with st.container(key="pacs_reg_title"):
@@ -1027,14 +913,14 @@ def _render_title(summary: FormSummary, editing: bool = False) -> None:
 
 
 def _render_value_field(name: str, label: str, value: str, placeholder: str) -> None:
-    """자동 입력 칸(읽기 전용). 값이 있으면 key가 value_set_, 없으면 value_empty_가 되어 글자색이 바뀝니다."""
+    """자동 입력 칸 (읽기 전용, 값 유무로 글자색이 바뀜)."""
     with st.container(key=f"pacs_reg_field_{name}"):
         _text(f"pacs_reg_label_{name}", label)
         _text(f"pacs_reg_value_{'set' if value else 'empty'}_{name}", value or placeholder)
 
 
-def _render_info(user: CurrentUser, patient: DicomFile | None, editing: bool = False) -> str:
-    """환자 및 검사 정보 카드를 그리고, 검사명 입력칸의 key를 돌려줍니다."""
+def _render_info(patient: DicomFile | None, editing: bool = False) -> str:
+    """환자 및 검사 정보 카드. 검사명 입력칸의 key를 돌려준다."""
     exam_key = _form_key("exam_name")
     with st.container(key="pacs_reg_info"):
         _text("pacs_reg_info_title", "환자 및 검사 정보")
@@ -1052,7 +938,6 @@ def _render_info(user: CurrentUser, patient: DicomFile | None, editing: bool = F
                 key=exam_key,
                 placeholder="검사명을 입력하세요",
                 max_chars=MAX_EXAM_NAME_CHARS,
-                disabled=not is_registrar(user),
                 label_visibility="collapsed",
             )
         _render_value_field("modality", "검사 장비 *", patient.modality if patient else "", auto)
@@ -1070,12 +955,10 @@ def _status_kind(status: str) -> str:
         return "ok"
     if status == FILE_SAVED:
         return "saved"
-    if status == FILE_PENDING:
-        return "wait"
     return "bad"
 
 
-def _render_file_row(item: DicomFile, can_edit: bool) -> None:
+def _render_file_row(item: DicomFile) -> None:
     n = item.file_id
     with st.container(key=f"pacs_reg_row_{n}"):
         _text(f"pacs_reg_cfile_{n}", item.file_name)
@@ -1087,14 +970,12 @@ def _render_file_row(item: DicomFile, can_edit: bool) -> None:
             st.markdown(_md(item.status), text_alignment="center")
         with st.container(key=f"pacs_reg_remove_{n}"):
             st.button(
-                f"{item.file_name} 빼기", key=f"pacs_reg_drop_{n}", disabled=not can_edit,
-                help=MSG_PENDING_READER if item.status == FILE_PENDING else None,
+                f"{item.file_name} 빼기", key=f"pacs_reg_drop_{n}",
                 on_click=_remove_file, args=(n,),
             )
 
 
-def _render_dicom(user: CurrentUser, files: tuple[DicomFile, ...]) -> None:
-    can_edit = is_registrar(user)
+def _render_dicom(files: tuple[DicomFile, ...]) -> None:
     with st.container(key="pacs_reg_dicom"):
         _text("pacs_reg_dicom_title", "DICOM 영상")
         _text("pacs_reg_count", len(files), align="center")
@@ -1106,7 +987,6 @@ def _render_dicom(user: CurrentUser, files: tuple[DicomFile, ...]) -> None:
                 accept_multiple_files=True,
                 key=_upload_key(),
                 on_change=_on_upload,
-                disabled=not can_edit,
                 label_visibility="collapsed",
             )
         with st.container(key="pacs_reg_thead"):
@@ -1130,7 +1010,7 @@ def _render_dicom(user: CurrentUser, files: tuple[DicomFile, ...]) -> None:
             return
         with st.container(key="pacs_reg_rows"):
             for item in files:
-                _render_file_row(item, can_edit)
+                _render_file_row(item)
 
 
 def _render_footer(user: CurrentUser, summary: FormSummary, exam_key: str, editing: bool = False) -> None:
@@ -1150,7 +1030,13 @@ def _render_footer(user: CurrentUser, summary: FormSummary, exam_key: str, editi
 
 
 def render(user: CurrentUser) -> RegisterEvent | None:
-    """검사 등록(또는 수정) 화면을 그립니다. 화면 이동·등록·수정 저장 버튼이 눌리면 RegisterEvent를 돌려줍니다."""
+    """검사 등록(또는 수정) 화면을 그립니다. 화면 이동·수정 저장이면 RegisterEvent를 돌려줍니다."""
+    # 메뉴를 숨겨도 직접 들어온 경우를 막는다 (저장할 때는 create_case가 다시 확인)
+    if not layout.can_open(user.uid, layout.SCREEN_CASE_REGISTER):
+        reset_state()
+        st.error(MSG_NEED_REGISTRAR)
+        return None
+
     st.html(_STYLE)
 
     notice = st.session_state.pop(_NOTICE_KEY, None)
@@ -1161,45 +1047,13 @@ def render(user: CurrentUser) -> RegisterEvent | None:
     exam_name = str(st.session_state.get(_form_key("exam_name")) or "")
     edit = _editing()
     editing = edit is not None
-    summary = summarize(user, files, exam_name, edit)
+    summary = summarize(files, exam_name, edit)
 
     with st.container(key="pacs_reg_stage"):
-        _render_header(user, editing)
         with st.container(key="pacs_reg_main"):
             _render_title(summary, editing)
-            exam_key = _render_info(user, summary.patient, editing)
-            _render_dicom(user, files)
+            exam_key = _render_info(summary.patient, editing)
+            _render_dicom(files)
             _render_footer(user, summary, exam_key, editing)
 
     return st.session_state.pop(_EVENT_KEY, None)
-
-
-# ── 단독 실행 미리보기 ───────────────────────────────────────────────────────
-
-def _preview_user() -> CurrentUser:
-    """미리보기 사용자. 주소 끝에 ?role=REVIEWER처럼 붙이면 그 역할로 봅니다(없거나 잘못된 값이면 등록 담당자)."""
-    role = _clean(st.query_params.get("role")).upper()
-    if role not in ROLE_LABELS:
-        role = ROLE_REGISTRAR
-    return current_user_from_profile({"uid": f"preview-{role.lower()}", "role": role, "name": "김의사"})
-
-
-if __name__ == "__main__":
-    # 단독 실행 시 샘플 사용자로 화면을 미리 봅니다. 화면 이동·저장은 app.py에서 처리할 예정이라 안내만 띄웁니다.
-    st.set_page_config(page_title="PACS 검사 등록", layout="wide")
-    # 왼쪽 사이드바는 app.py가 그리는 공통 부품이라, 미리보기에서도 같은 부품으로 그립니다(메뉴 이동은 안내만).
-    from src.ui.components import sidebar
-
-    if sidebar.render(sidebar.SCREEN_CASE_REGISTER) is not None:
-        st.toast("다른 화면 이동은 app.py 연결 후 동작합니다.")
-    event = render(_preview_user())
-    if event is not None and event.kind == EVENT_LOGOUT:
-        reset_state()
-        st.session_state[_NOTICE_KEY] = "입력한 내용을 지웠습니다. 로그인 화면 이동은 app.py 연결 후 동작합니다."
-        st.rerun()
-    elif event is not None and event.kind in (EVENT_SUBMIT, EVENT_UPDATE) and event.draft is not None:
-        draft = event.draft
-        action = "수정할" if event.kind == EVENT_UPDATE else "등록할"
-        st.toast(f"{action} 내용: {draft.patient_name} · {draft.exam_name} · 영상 {len(draft.files)}개 (저장은 아직 연결 전)")
-    elif event is not None:
-        st.toast("검사 목록 화면 이동은 app.py 연결 후 동작합니다.")
