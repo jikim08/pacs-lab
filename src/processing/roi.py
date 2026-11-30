@@ -1,5 +1,6 @@
-"""Analyze rectangular regions in original image pixel coordinates."""
+"""Analyze regions and distances in original image pixel coordinates."""
 
+from math import hypot
 from numbers import Integral
 
 import numpy as np
@@ -38,3 +39,15 @@ def analyze_roi(image: np.ndarray, roi: ROI) -> ROIStatistics:
         "histogram": np.bincount((region // 8).ravel(), minlength=32).tolist(),
         "bin_edges": [float(edge) for edge in range(0, 257, 8)],
     }
+
+
+def measure_distance(
+    start: tuple[int, int],
+    end: tuple[int, int],
+    pixel_spacing: tuple[float, float] | None = None,
+) -> float:
+    """Return the 2D distance in mm with (row, column) spacing, otherwise in pixels."""
+    row_spacing, column_spacing = pixel_spacing if pixel_spacing is not None else (1.0, 1.0)
+    dx = (end[0] - start[0]) * column_spacing
+    dy = (end[1] - start[1]) * row_spacing
+    return hypot(dx, dy)
