@@ -12,7 +12,7 @@ from pydicom.encaps import encapsulate
 from pydicom.uid import ComputedRadiographyImageStorage, ExplicitVRLittleEndian, JPEGBaseline8Bit, generate_uid
 
 from src.exception import ValidationError
-from src.processing.image_io import decode_image
+from src.processing.image_io import decode_image, read_dicom_pixel_spacing
 
 
 def _dataset(pixels: np.ndarray, *, bits_stored: int | None = None) -> Dataset:
@@ -48,6 +48,20 @@ class DicomImageTest(unittest.TestCase):
         np.testing.assert_array_equal(decoded, original)
         self.assertEqual(decoded.dtype, np.uint8)
         self.assertTrue(decoded.flags.writeable)
+
+    def test_spacing_is_read_in_row_column_order_without_pixel_data(self):
+        dataset = _dataset(np.zeros((2, 3), dtype=np.uint8))
+        dataset.PixelSpacing = [0.168, 0.143]
+        del dataset.PixelData
+        self.assertEqual(read_dicom_pixel_spacing(_bytes(dataset)), (0.168, 0.143))
+
+    def test_missing_or_invalid_spacing_is_unavailable(self):
+        dataset = _dataset(np.zeros((2, 3), dtype=np.uint8))
+        self.assertIsNone(read_dicom_pixel_spacing(_bytes(dataset)))
+        for spacing in ([0, 0.143], [-0.168, 0.143], [0.168]):
+            with self.subTest(spacing=spacing):
+                dataset.PixelSpacing = spacing
+                self.assertIsNone(read_dicom_pixel_spacing(_bytes(dataset)))
 
     def test_monochrome1_inverts_the_grayscale_order(self):
         dataset = _dataset(np.array([[0, 17, 255]], dtype=np.uint8))
@@ -88,6 +102,7 @@ class DicomImageTest(unittest.TestCase):
         segment = b"\xff\xfe" + (len(comment) + 2).to_bytes(2, "big") + comment
         jpeg = jpeg[:2] + segment + jpeg[2:]
         self.assertEqual(jpeg[128:132], b"DICM")
+        self.assertIsNone(read_dicom_pixel_spacing(jpeg))
         np.testing.assert_array_equal(decode_image(jpeg), np.full((2, 2), 64, dtype=np.uint8))
 
     def test_dicom_with_missing_header_fields_is_rejected(self):
