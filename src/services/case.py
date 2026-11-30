@@ -20,7 +20,7 @@ _CASE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 # 케이스 등록 시 초기 상태 (models.CaseStatus 값만 허용)
 # 초기값을 "검토 대기" 라는 문자열로 작성하면, 오타를 내도 아무도 잡지 못함. 그렇기에 상수로 저장.
-_INITIAL_STATUS: CaseStatus = "검토 대기"
+_INITIAL_STATUS: CaseStatus = "미배정"
 
 
 # 검사 일시 입력값을 시간대가 있는 datetime으로 바꾼다 (없으면 None)
