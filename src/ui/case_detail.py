@@ -32,6 +32,7 @@ class ViewerSource:
     content_type: str
     modality: str | None = None
     view_position: str | None = None
+    pixel_spacing: tuple[float, float] | None = None  # DICOM row and column spacing in mm
 
 
 @dataclass(frozen=True)
@@ -553,6 +554,7 @@ def render(
             roi_enabled=can_analyze, selecting_roi=selecting_roi,
             on_toggle_roi=lambda: _toggle_roi(key, state),
             roi_revision=state.roi_revision,
+            pixel_spacing=source.pixel_spacing,
         )
         if roi is not None:
             _set_roi(state, roi)
