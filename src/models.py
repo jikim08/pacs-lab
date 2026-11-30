@@ -8,7 +8,7 @@ from typing import Literal, NotRequired, TypedDict
 
 UserRole = Literal["REGISTRAR", "REVIEWER", "ADMIN"]
 
-CaseStatus = Literal["검토 대기", "검토 중", "검토 완료"]
+CaseStatus = Literal["미배정", "배정 완료", "검토 중", "검토 완료"]
 
 ProcessingStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
 
