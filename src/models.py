@@ -47,6 +47,26 @@ class Patient(TypedDict):
 
 
 # ── 케이스 ───────────────────────────────────────────
+class DicomMeta(TypedDict, total=False):
+    """DICOM에서 추출한 촬영 정보와 원본 영상 속성.
+
+    total=False: 파일에 없는 항목은 생략할 수 있다.
+    """
+
+    modality: str             # 촬영 방식 코드: CR, DX 등
+    body_part_examined: str   # 촬영 부위: CHEST 등
+    view_position: str        # 촬영 방향: PA, AP 등
+
+    study_date: str            # 검사 날짜 원문: YYYYMMDD
+    study_time: str            # 검사 시각 원문: HHMMSS 또는 HHMMSS.소수부
+
+    rows: int                  # 원본 영상의 세로 픽셀 수
+    columns: int               # 원본 영상의 가로 픽셀 수
+    pixel_spacing: list[float] # 픽셀 간격(mm): [행 간격, 열 간격]
+
+    photometric_interpretation: str  # 회색조 방식: MONOCHROME1, MONOCHROME2
+    bits_allocated: int        # 픽셀 샘플 하나에 할당된 비트 수
+    bits_stored: int           # 픽셀 값 표현에 실제 사용하는 비트 수
 
 class CaseCreateData(TypedDict):
     """현재 등록 서비스가 Repository에 전달하는 데이터."""
@@ -61,6 +81,7 @@ class CaseCreateData(TypedDict):
     # 기존 등록 코드에서도 사용할 수 있도록 선택 항목으로 정의
     exam_at: NotRequired[datetime | None]
     registration_note: NotRequired[str]
+    dicom_meta: NotRequired[DicomMeta | None]
 
 
 class Case(CaseCreateData):
