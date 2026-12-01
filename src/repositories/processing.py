@@ -4,6 +4,7 @@ from typing import cast
 
 from google.api_core.exceptions import Conflict, GoogleAPICallError, RetryError
 from google.cloud.firestore_v1 import DocumentSnapshot, FieldFilter
+from google.cloud import firestore
 
 from src.exception import ConflictError, StorageError, ValidationError
 from src.firebase_client import get_db
@@ -27,6 +28,7 @@ def save_processing_result(result: ProcessingResult) -> None:
     data = dict(result)
     result_id = data.pop("processing_result_id")
     _validate_id(result_id)
+    data["created_at"] = firestore.SERVER_TIMESTAMP
     try:
         get_db().collection(_RESULTS_COLLECTION).document(result_id).create(data)
     except Conflict as error:
@@ -50,6 +52,8 @@ def save_processing_result_with_file(result: ProcessingResult, output_file: File
         or output_file["processing_result_id"] != result_id
     ):
         raise ValidationError("처리 기록과 결과 영상의 연결 정보가 일치하지 않습니다.")
+
+    result_data["created_at"] = file_data["created_at"] = firestore.SERVER_TIMESTAMP
 
     try:
         db = get_db()
