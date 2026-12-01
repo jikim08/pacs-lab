@@ -79,7 +79,7 @@ class CaseCreateData(TypedDict):
     status: CaseStatus
 
     # 기존 등록 코드에서도 사용할 수 있도록 선택 항목으로 정의
-    exam_at: NotRequired[datetime | None]
+    # 검사일(exam_at)은 저장하지 않는다 (등록일 created_at만 사용, 2026-12-02 팀 결정)
     registration_note: NotRequired[str]
     dicom_meta: NotRequired[DicomMeta | None]
 
@@ -172,6 +172,8 @@ class FileInfo(TypedDict):
     storage_path: str           # FILE_STORAGE_ROOT 기준 상대 경로
     content_type: str           # 예: image/png
     size_bytes: int
+    # 원본 파일 내용의 SHA-256 (64자리 16진수). 같은 영상의 중복 등록을 막는 데 쓴다 (결과 파일에는 없음)
+    sha256: NotRequired[str]
 
     uploaded_by: str            # 사용자 UID
     created_at: datetime

@@ -54,6 +54,8 @@ FILE_OK = "확인 완료"
 FILE_FAILED = "읽기 실패"  # DICOM 파일이 아니거나 손상됨
 FILE_TOO_LARGE = "크기 초과"
 FILE_UNSUPPORTED = "형식 미지원"  # 저장할 수 없는 영상 (여러 장·컬러·압축 등)
+FILE_REGISTERED = "이미 등록됨"  # 같은 내용(SHA-256)의 영상이 이미 다른 검사에 등록됨
+FILE_CHECK_FAILED = "확인 실패"  # 중복 확인 중 오류 (다시 불러오면 재확인)
 FILE_SAVED = "등록됨"  # 수정 화면의 기존 영상
 
 # 상태 배지
@@ -81,6 +83,8 @@ MSG_NEED_MODALITY = "검사 장비를 선택하세요."
 MSG_NEED_FILES = "DICOM 영상을 불러오세요."
 MSG_FILES_TO_CHECK = "확인되지 않은 영상을 목록에서 빼 주세요."
 MSG_DUPLICATE_FILE = "이미 추가한 파일은 제외했습니다: {names}"
+MSG_ALREADY_REGISTERED = "이미 등록된 영상입니다. 목록에서 빼 주세요: {names}"
+MSG_CHECK_FAILED = "등록된 영상인지 확인하지 못했습니다. 빼고 다시 불러와 주세요: {names}"
 MSG_REGISTERED = "검사를 등록했습니다."
 MSG_UPLOAD_PARTIAL = "검사는 등록했지만 영상 {count}개를 저장하지 못했습니다: {names}"
 MSG_REGISTER_FAILED = "검사를 등록하지 못했습니다."
@@ -123,6 +127,7 @@ class DicomFile:
     width: int | None = None  # 영상 가로 픽셀
     height: int | None = None  # 영상 세로 픽셀
     size_bytes: int = 0  # 파일 크기
+    sha256: str = ""  # 파일 내용 지문 (같은 영상 중복 확인용, 수정 화면의 기존 영상은 "")
     saved_file_id: str = ""  # 수정 화면의 기존 영상 files 문서 ID
 
 
@@ -243,16 +248,18 @@ def load_patient(user: CurrentUser, patient_id: str) -> PatientInfo:
 
 # ── DICOM 읽기 ───────────────────────────────────────────────────────────────
 
-def read_dicom(file_name: str, data: bytes, file_id: int = 0) -> DicomFile:
+def read_dicom(file_name: str, data: bytes, file_id: int = 0, sha256: str | None = None) -> DicomFile:
     """DICOM 파일인지, 저장할 수 있는 영상인지 확인하고 영상 크기를 잰다 (decode_image).
 
-    파일 안의 환자·검사 정보(메타데이터)는 쓰지 않는다.
+    파일 안의 환자·검사 정보(메타데이터)는 쓰지 않는다. 파일 내용 지문(SHA-256)을 함께 계산한다.
+    이미 등록된 영상인지는 check_registered로 따로 확인한다.
     """
     import pydicom
 
     from src.processing.image_io import decode_image
+    from src.services.image import file_sha256
 
-    item = DicomFile(file_id, file_name, data, FILE_OK, size_bytes=len(data))
+    item = DicomFile(file_id, file_name, data, FILE_OK, size_bytes=len(data), sha256=sha256 or file_sha256(data))
     if len(data) > MAX_DICOM_FILE_MB * 1024 * 1024:
         return replace(item, status=FILE_TOO_LARGE)
     try:
@@ -267,6 +274,23 @@ def read_dicom(file_name: str, data: bytes, file_id: int = 0) -> DicomFile:
         return replace(item, status=FILE_UNSUPPORTED)
     height, width = pixels.shape[:2]
     return replace(item, width=int(width), height=int(height))
+
+
+def check_registered(user: CurrentUser | None, item: DicomFile) -> DicomFile:
+    """확인된 영상이 이미 다른 검사에 등록되어 있으면 "이미 등록됨"으로 바꾼다 (services.image.is_registered_image).
+
+    확인 중 오류는 "확인 실패"로 표시해 등록을 막는다. 저장할 때 upload_original_image가 한 번 더 확인한다.
+    """
+    if item.status != FILE_OK or not item.sha256 or user is None:
+        return item
+    from src.services.image import is_registered_image
+
+    try:
+        registered = is_registered_image(user.uid, item.sha256)
+    except Exception:
+        _logger.warning("등록된 영상인지 확인하지 못했습니다: %s", item.file_name, exc_info=True)
+        return replace(item, status=FILE_CHECK_FAILED)
+    return replace(item, status=FILE_REGISTERED) if registered else item
 
 
 def file_size_text(size_bytes: int) -> str:
@@ -886,25 +910,44 @@ def _on_lookup() -> None:
 
 
 def _on_upload() -> None:
-    """고른 파일을 목록에 더하고 파일 선택칸은 비운다."""
+    """고른 파일을 목록에 더하고 파일 선택칸은 비운다.
+
+    같은 내용(SHA-256)의 파일은 이름이 달라도 한 번만 넣고, 이미 등록된 영상은 "이미 등록됨"으로 표시한다.
+    """
+    from src.services.image import file_sha256
+
     state = st.session_state
+    user = state.get(_SUBMIT_USER_KEY)
     picked = state.get(_upload_key()) or []
     current = list(_files())
-    known = {(item.file_name, item.size_bytes) for item in current}
-    duplicates = []
+    known = {item.sha256 for item in current if item.sha256}
+    duplicates, registered, failed = [], [], []
     for uploaded in picked:
         data = uploaded.getvalue()
-        if (uploaded.name, len(data)) in known:
+        sha256 = file_sha256(data)
+        if sha256 in known:
             duplicates.append(uploaded.name)
             continue
-        known.add((uploaded.name, len(data)))
+        known.add(sha256)
         file_id = state.get(_NEXT_FILE_ID_KEY, 1)
         state[_NEXT_FILE_ID_KEY] = file_id + 1
-        current.append(read_dicom(uploaded.name, data, file_id))
+        item = check_registered(user, read_dicom(uploaded.name, data, file_id, sha256))
+        if item.status == FILE_REGISTERED:
+            registered.append(item.file_name)
+        elif item.status == FILE_CHECK_FAILED:
+            failed.append(item.file_name)
+        current.append(item)
     state[_FILES_KEY] = tuple(current)
     state[_UPLOAD_VERSION_KEY] = state.get(_UPLOAD_VERSION_KEY, 0) + 1
+    notices = []
+    if registered:
+        notices.append(MSG_ALREADY_REGISTERED.format(names=", ".join(registered)))
+    if failed:
+        notices.append(MSG_CHECK_FAILED.format(names=", ".join(failed)))
     if duplicates:
-        state[_NOTICE_KEY] = MSG_DUPLICATE_FILE.format(names=", ".join(duplicates))
+        notices.append(MSG_DUPLICATE_FILE.format(names=", ".join(duplicates)))
+    if notices:
+        state[_NOTICE_KEY] = "\n".join(notices)
 
 
 def _remove_file(file_id: int) -> None:

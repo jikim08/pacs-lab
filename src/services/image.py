@@ -3,12 +3,13 @@
 권한 확인, 파일 크기·확장자 검증, 저장소 저장과 files 문서 저장, 실패 시 정리를 담당한다.
 이미지 디코딩·손상 확인·크기 추출은 processing/image_io.py를 호출한다.
 '''
+import hashlib
 from datetime import datetime, timezone
 from pathlib import PurePath
 from uuid import uuid4
 
 from src.config import ALLOWED_IMAGE_EXTENSIONS, MAX_IMAGE_SIZE_BYTES
-from src.exception import NotFoundError, StorageError, ValidationError
+from src.exception import ConflictError, NotFoundError, StorageError, ValidationError
 from src.models import Case, FileInfo
 from src.processing.image_io import decode_image
 from src.repositories import case as cases, file_storage, image as images, review as reviews
@@ -46,6 +47,24 @@ def _get_extension(original_name: str) -> str:
     return extension
 
 
+MSG_IMAGE_ALREADY_REGISTERED = "이미 등록된 영상입니다."
+
+
+def file_sha256(file_bytes: bytes) -> str:
+    """파일 내용의 SHA-256 지문 (소문자 16진수 64자리). 이름이 달라도 내용이 같으면 같은 값."""
+    return hashlib.sha256(file_bytes).hexdigest()
+
+
+def is_registered_image(uid: str, sha256: str) -> bool:
+    """같은 내용의 원본 영상이 이미 등록되어 있는지 (검사 등록 화면의 미리 확인용).
+
+    권한 없음: PermissionDeniedError, 지문 형식 오류: ValidationError, 조회 실패: StorageError
+    사용처: ui/case_register.py DICOM 불러오기
+    """
+    access_policy.require_case_registration(uid)
+    return images.find_original_by_sha256(sha256) is not None
+
+
 def upload_original_image(
     uid: str,
     case_id: str,
@@ -57,6 +76,7 @@ def upload_original_image(
     권한 없음: PermissionDeniedError (access_policy)
     케이스 없음: NotFoundError
     형식·크기·손상 오류: ValidationError
+    이미 등록된 영상(같은 내용): ConflictError — 어떤 검사에도 같은 영상을 두 번 등록하지 않는다
     저장 실패: StorageError (메타데이터 저장 실패 시 저장한 파일을 정리)
     """
     access_policy.require_case_registration(uid)
@@ -71,6 +91,11 @@ def upload_original_image(
     # 실제로 열리는 영상인지 확인 (손상·위장 파일 거부)
     decode_image(file_bytes)
 
+    # 같은 영상이 이미 등록되어 있으면 저장하지 않는다 (파일 내용의 SHA-256으로 비교)
+    sha256 = file_sha256(file_bytes)
+    if images.find_original_by_sha256(sha256) is not None:
+        raise ConflictError(MSG_IMAGE_ALREADY_REGISTERED)
+
     file_id = uuid4().hex
     storage_path = file_storage.save_file(case["case_id"], file_id, file_bytes, extension)
 
@@ -83,6 +108,7 @@ def upload_original_image(
         "storage_path": storage_path,
         "content_type": _CONTENT_TYPES[extension],
         "size_bytes": len(file_bytes),
+        "sha256": sha256,
         "uploaded_by": uid,
         "created_at": datetime.now(timezone.utc),
     }
