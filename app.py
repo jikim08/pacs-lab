@@ -4,7 +4,7 @@ import streamlit as st
 
 from src.auth import session
 from src.exception import AppError, AuthenticationError, PermissionDeniedError
-from src.ui import case_list, case_register, login
+from src.ui import case_list, case_register, login, review_assign
 from src.ui.components import layout
 from src.ui.components.user import current_user_from_profile
 
@@ -18,6 +18,7 @@ DEFAULT_PAGE = layout.SCREEN_CASE_LIST
 CONNECTED_PAGES = {
     layout.SCREEN_CASE_LIST,
     layout.SCREEN_CASE_REGISTER,
+    layout.SCREEN_REVIEW_ASSIGN,
 }
 
 
@@ -74,6 +75,9 @@ def render_page(page, user):
             move_to(event.target or DEFAULT_PAGE)
         elif event.kind == case_register.EVENT_UPDATE:
             st.toast("수정 저장 서비스는 아직 연결되지 않았습니다.")
+
+    elif page == layout.SCREEN_REVIEW_ASSIGN:
+        review_assign.render(user)
 
 
 def main():
