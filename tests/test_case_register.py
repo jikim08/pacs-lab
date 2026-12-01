@@ -1,13 +1,12 @@
 '''케이스 등록(CASE-01)·상세 조회(CASE-03) 테스트 — Firestore 없이 실행'''
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 from unittest.mock import patch
 
 from src.exception import NotFoundError, ValidationError,PermissionDeniedError
 from src.services import case as case_service
 
 
-KST = timezone(timedelta(hours=9))
 VALID = {
     "patient_id": "P1",
     "department_id": "D1",
@@ -27,7 +26,7 @@ class ServiceTestBase(unittest.TestCase):
 
 
 class CreateCaseTest(ServiceTestBase):
-    '''create_case: 필수값, 참조 검증, 초기 상태, 검사 일시'''
+    '''create_case: 필수값, 참조 검증, 초기 상태, 검사일 저장 안 함'''
 
     def setUp(self):
         self.require = self.mock("require_case_registration")
@@ -75,45 +74,19 @@ class CreateCaseTest(ServiceTestBase):
 
         self.save_case.assert_not_called()
 
-    def test_exam_at_is_optional_and_saved_as_none(self):
+    def test_exam_at_is_not_saved(self):
+        # 검사일은 저장하지 않는다 (등록일 created_at만 사용, 2026-12-02 팀 결정)
         case_service.create_case(**VALID)
 
-        self.assertIn("exam_at", self.saved())
-        self.assertIsNone(self.saved()["exam_at"])
+        self.assertNotIn("exam_at", self.saved())
+        self.assertEqual(set(self.saved()), {
+            "patient_id", "department_id", "exam_type", "exam_info", "created_by", "status",
+        })
 
-    def test_exam_date_becomes_kst_midnight(self):
-        case_service.create_case(**VALID, exam_at=date(2026, 11, 20))
+    def test_exam_at_argument_is_not_accepted(self):
+        with self.assertRaises(TypeError):
+            case_service.create_case(**VALID, exam_at=date(2026, 11, 20))
 
-        self.assertEqual(self.saved()["exam_at"], datetime(2026, 11, 20, tzinfo=KST))
-
-    def test_exam_datetime_with_timezone_is_kept(self):
-        exam_at = datetime(2026, 11, 20, 5, 30, tzinfo=timezone.utc)
-
-        case_service.create_case(**VALID, exam_at=exam_at)
-
-        self.assertEqual(self.saved()["exam_at"], exam_at)
-
-    def test_today_is_allowed(self):
-        today = datetime.now(KST).date()
-
-        case_service.create_case(**VALID, exam_at=today)
-
-        self.save_case.assert_called_once()
-
-    def test_invalid_exam_at_is_rejected_before_db_lookup(self):
-        invalid = {
-            "시간대 없음": datetime(2026, 11, 20, 9, 0),
-            "미래 날짜": date(2999, 1, 1),
-            "미래 시각": datetime.now(timezone.utc) + timedelta(hours=1),
-            "문자열": "2026-11-20",
-            "숫자": 20261120,
-        }
-        for name, value in invalid.items():
-            with self.subTest(name):
-                with self.assertRaises(ValidationError):
-                    case_service.create_case(**VALID, exam_at=value)
-
-        self.patient_exists.assert_not_called()
         self.save_case.assert_not_called()
 
 
