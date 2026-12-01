@@ -74,7 +74,14 @@ EVENT_EDIT = "edit"  # 수정 확인창의 수정 버튼 (case_id 포함)
 
 MSG_NO_RESULT = "조건에 맞는 검사가 없습니다. 검색 조건을 변경해 보세요."
 MSG_NO_SELECTION = "목록에서 검사를 선택하면 상세 정보가 표시됩니다."
-MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."
+MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."  # 다른 사람이 등록한 검사 (버튼은 숨김)
+# 본인이 등록한 검사지만 미배정이 아닐 때 (수정 버튼은 꺼진 채로 보이고, 이 안내가 뜸)
+MSG_EDIT_BLOCKED_BY_STATUS = {
+    STATUS_ASSIGNED: "검토 담당자가 배정되어 지금은 수정할 수 없습니다.",
+    STATUS_REVIEWING: "검토가 진행 중이라 지금은 수정할 수 없습니다.",
+    STATUS_DONE: "검토가 끝난 검사는 수정할 수 없습니다.",
+}
+MSG_EDIT_NOT_NOW = "지금은 수정할 수 없습니다."  # 위에 없는 상태
 MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 안전장치 (달력이 기간을 정렬함)
 MSG_NO_MINE = "배정된 검사가 없습니다."
 _ALL_DATES = "all"  # 등록일 칸에 전체 기간을 적용했을 때의 값
@@ -139,9 +146,23 @@ def is_reviewer(user: CurrentUser) -> bool:
     return user.role == ROLE_REVIEWER
 
 
+def is_own_exam(user: CurrentUser, exam: ExamRecord) -> bool:
+    """등록 담당자 본인이 등록한 검사인지 (수정 버튼은 이때만 보인다)."""
+    return is_registrar(user) and exam.created_by == user.uid
+
+
+def edit_block_reason(user: CurrentUser, exam: ExamRecord) -> str | None:
+    """수정할 수 없는 이유 (수정할 수 있으면 None). 본인 검사면 상태별 안내, 아니면 MSG_EDIT_NOT_ALLOWED."""
+    if not is_own_exam(user, exam):
+        return MSG_EDIT_NOT_ALLOWED
+    if exam.status in EDITABLE_STATUSES:
+        return None
+    return MSG_EDIT_BLOCKED_BY_STATUS.get(exam.status, MSG_EDIT_NOT_NOW)
+
+
 def can_edit(user: CurrentUser, exam: ExamRecord) -> bool:
     """등록 담당자 + 본인이 등록 + 미배정일 때만 수정 가능."""
-    return is_registrar(user) and exam.created_by == user.uid and exam.status in EDITABLE_STATUSES
+    return edit_block_reason(user, exam) is None
 
 
 # ── 아이콘 (이 화면 전용, 공통 아이콘은 components.widgets) ───────────────────
@@ -1085,16 +1106,16 @@ def _render_detail(user: CurrentUser, exam: ExamRecord | None) -> None:
             _text(f"pacs_list_dlabel_{index}", label)
             _text(f"pacs_list_dvalue_{index}", value or "-")
 
-        # 수정 버튼: 등록 담당자에게만, 누를 수 있는지는 can_edit
-        if is_registrar(user):
-            allowed = can_edit(user, exam)
+        # 수정 버튼: 본인이 등록한 검사에만 보인다. 미배정이면 켜지고, 아니면 꺼진 채 상태별 이유를 보여 준다
+        if is_own_exam(user, exam):
+            reason = edit_block_reason(user, exam)
             with st.container(key="pacs_list_edit"):
                 st.button(
                     "수정",
                     key="pacs_list_edit_button",
                     width="stretch",
-                    disabled=not allowed,
-                    help=None if allowed else MSG_EDIT_NOT_ALLOWED,
+                    disabled=reason is not None,
+                    help=reason,
                     on_click=_ask_confirm,
                     args=("edit", exam.case_id),
                 )
