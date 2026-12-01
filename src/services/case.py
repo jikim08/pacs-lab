@@ -5,7 +5,7 @@ from typing import get_args
 
 from src.models import CaseStatus
 from src.repositories.case import save_case, list_cases, get_case, search_cases
-from src.repositories.patient import patient_exists, get_patient
+from src.repositories.patient import patient_exists, get_patient, get_patients
 from src.repositories.department import department_exists, get_department
 from src.services.access_policy import require_case_access, require_case_registration, require_case_read
 from src.repositories.review import get_case_assignment
@@ -119,15 +119,27 @@ def get_patient_info(uid: str, patient_id: str) -> dict:
     return patient
 
 
+# 목록의 케이스마다 환자 정보를 "patient"로 붙인다 (상세 조회와 같은 모양, 없는 환자는 None)
+# 같은 환자는 한 번만, 전체를 한 번의 요청으로 읽는다
+# 사용처: get_case_list, search_case_list → ui/components/exam_list.py (검사 목록·검토 배정 화면의 환자명·성별·나이)
+def _with_patients(cases: list[dict]) -> list[dict]:
+    patients = get_patients(case.get("patient_id") for case in cases)
+    return [
+        {**case, "patient": patients.get((case.get("patient_id") or "").strip())}
+        for case in cases
+    ]
+
+
 # 케이스 목록 조회
 # 결과가 없으면 빈 리스트 반환 - 화면에서 빈 목록 안내
+# 케이스마다 환자 정보(patient)를 함께 반환
 def get_case_list(uid: str, limit: int = 50) -> list[dict]:
     require_case_read(uid)
 
     if limit <= 0:
         raise ValidationError("조회 개수는 1 이상이어야 합니다.")
 
-    return list_cases(limit)
+    return _with_patients(list_cases(limit))
 
 
 # 케이스 상세 조회
@@ -177,7 +189,7 @@ def _start_of_day_kst(day: date) -> datetime:
 
 
 # 케이스 검색·필터 (CASE-04, CASE-05)
-# 모든 조건은 선택. 여러 조건을 주면 모두 만족하는 케이스만 등록 최신순으로 반환
+# 모든 조건은 선택. 여러 조건을 주면 모두 만족하는 케이스만 등록 최신순으로 반환 (케이스마다 환자 정보 patient 포함)
 # 기간은 등록일(created_at) 기준, 한국 날짜로 start_date ~ end_date (양 끝 포함)
 def search_case_list(
     uid: str,
@@ -221,4 +233,5 @@ def search_case_list(
         created_from=created_from,
         created_to=created_to,
     )
-    return cases[:limit]
+    # 건수를 자른 뒤 남은 케이스의 환자 정보만 읽는다
+    return _with_patients(cases[:limit])
