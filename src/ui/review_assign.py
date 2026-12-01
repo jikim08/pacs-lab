@@ -146,10 +146,10 @@ def _clean(value: object) -> str:
 
 def load_reviewers(user: CurrentUser) -> list[Reviewer]:
     """배정할 수 있는 검토 담당자 목록 (이름순)."""
-    from src.repositories.user import list_reviewers
+    from src.services.review import list_assignable_reviewers
 
     reviewers = []
-    for row in list_reviewers(None):
+    for row in list_assignable_reviewers(user.uid):
         uid = _clean(row.get("uid"))
         if uid:
             reviewers.append(Reviewer(uid=uid, name=_clean(row.get("name")) or uid))
