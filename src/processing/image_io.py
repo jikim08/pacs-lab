@@ -1,6 +1,7 @@
 """Read the team's accepted image formats and encode grayscale results."""
 
 from io import BytesIO
+from math import isfinite
 
 import numpy as np
 from PIL import Image, UnidentifiedImageError
@@ -20,6 +21,30 @@ def validate_grayscale_image(image: np.ndarray) -> None:
         raise ValidationError("영상은 비어 있지 않은 8비트 회색조 배열이어야 합니다.")
 
 
+def _is_dicom_part10(file_bytes: bytes) -> bool:
+    has_raster_signature = file_bytes.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
+    return not has_raster_signature and file_bytes[128:132] == b"DICM"
+
+
+def read_dicom_pixel_spacing(file_bytes: bytes) -> tuple[float, float] | None:
+    """Read (row spacing, column spacing) in mm from a DICOM Part 10 header."""
+    if not _is_dicom_part10(file_bytes):
+        return None
+
+    from pydicom import dcmread
+    from pydicom.errors import InvalidDicomError
+
+    try:
+        dataset = dcmread(BytesIO(file_bytes), stop_before_pixels=True, specific_tags=["PixelSpacing"])
+        row_spacing, column_spacing = (float(value) for value in dataset.get("PixelSpacing", ()))
+    except (InvalidDicomError, EOFError, OSError, TypeError, ValueError, OverflowError):
+        return None
+
+    if not all(isfinite(value) and value > 0 for value in (row_spacing, column_spacing)):
+        return None
+    return row_spacing, column_spacing
+
+
 def decode_image(file_bytes: bytes) -> np.ndarray:
     """Decode single-frame DICOM, PNG or JPEG into writable grayscale pixels."""
     if not isinstance(file_bytes, bytes) or not file_bytes:
@@ -27,8 +52,7 @@ def decode_image(file_bytes: bytes) -> np.ndarray:
     if len(file_bytes) > MAX_IMAGE_SIZE_BYTES:
         raise ValidationError("영상 파일이 허용 크기를 초과했습니다.")
 
-    raster_signature = file_bytes.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))
-    if not raster_signature and file_bytes[128:132] == b"DICM":
+    if _is_dicom_part10(file_bytes):
         return _decode_dicom(file_bytes)
 
     try:

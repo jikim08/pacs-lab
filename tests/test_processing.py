@@ -10,7 +10,7 @@ from PIL import Image
 from src.exception import ValidationError
 from src.processing.algorithm import apply_canny, apply_clahe, apply_median
 from src.processing.image_io import decode_image, encode_png
-from src.processing.roi import analyze_roi
+from src.processing.roi import analyze_roi, measure_distance
 from src.services.processing import run_processing
 
 
@@ -141,6 +141,15 @@ class ProcessingServiceTest(unittest.TestCase):
             with self.subTest(algorithm=name, parameters=parameters):
                 with self.assertRaises(ValidationError):
                     run_processing(original, name, parameters)
+
+
+class DistanceMeasurementTest(unittest.TestCase):
+    def test_distance_in_pixels_without_spacing(self):
+        self.assertEqual(measure_distance((8, 9), (5, 5)), 5.0)
+
+    def test_distance_in_mm_uses_each_axis_spacing(self):
+        self.assertEqual(measure_distance((8, 9), (5, 5), (1.0, 1.0)), 5.0)
+        self.assertAlmostEqual(measure_distance((8, 9), (5, 5), (1.5, 8 / 3)), 10.0)
 
 
 class ROIAnalysisTest(unittest.TestCase):
