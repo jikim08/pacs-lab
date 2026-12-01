@@ -30,6 +30,9 @@ STATUS_REVIEWING = "검토 중"  # 검토 시작 ~ 검토 완료 전
 STATUS_DONE = "검토 완료"
 STATUS_OPTIONS = (STATUS_UNASSIGNED, STATUS_ASSIGNED, STATUS_REVIEWING, STATUS_DONE)
 
+# 검사 장비 선택지 (DB cases.exam_type 값). 검사 등록 화면의 선택칸과 검사 목록의 장비 필터가 함께 쓴다.
+MODALITY_OPTIONS = ("CT", "MR", "CR", "US")
+
 ALL = "전체"  # 검색 조건: 전체
 DEFAULT_RANGE_DAYS = 7  # 등록일 검색 기본값: 오늘을 포함한 최근 7일
 EXAM_CACHE_SECONDS = 30  # 이 시간(초) 안에는 목록을 다시 불러오지 않는다

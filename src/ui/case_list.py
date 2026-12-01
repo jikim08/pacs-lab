@@ -23,6 +23,7 @@ import streamlit as st
 from src.ui.components import exam_list
 from src.ui.components.exam_list import (
     ALL,
+    MODALITY_OPTIONS,
     MSG_LOAD_FAILED,
     STATUS_ASSIGNED,
     STATUS_DONE,
@@ -63,8 +64,6 @@ from src.ui.components.widgets import today as _today
 
 # 수정할 수 있는 상태 (미배정만)
 EDITABLE_STATUSES = frozenset({STATUS_UNASSIGNED})
-
-MODALITY_OPTIONS = ("CT", "MR", "CR", "US")  # 검사 장비 선택지
 
 # ── 화면 이동 이벤트 (ExamListEvent.kind) ─────────────────────────────────────
 
