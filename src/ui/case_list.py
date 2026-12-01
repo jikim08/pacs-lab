@@ -210,7 +210,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 /* 절대 좌표 글자 칸: 내용 너비, 한 줄 */
 [class*="st-key-pacs_list_stat_label_"], [class*="st-key-pacs_list_stat_value_"], [class*="st-key-pacs_list_stat_note_"],
 [class*="st-key-pacs_list_th_"], [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"],
-[class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_cmod_"], [class*="st-key-pacs_list_cexam_"],
+[class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_ccid_"], [class*="st-key-pacs_list_cmod_"], [class*="st-key-pacs_list_cexam_"],
 [class*="st-key-pacs_list_ctime_"], [class*="st-key-pacs_list_cbadge_"],
 .st-key-pacs_list_dtitle, .st-key-pacs_list_dname, [class*="st-key-pacs_list_dbadge_"], .st-key-pacs_list_dmeta,
 [class*="st-key-pacs_list_dlabel_"], [class*="st-key-pacs_list_dvalue_"], .st-key-pacs_list_dempty {
@@ -218,9 +218,10 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 }
 /* 넘치면 말줄임(…)으로 자르는 글자 칸 */
 [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"], [class*="st-key-pacs_list_cexam_"],
-.st-key-pacs_list_dname, [class*="st-key-pacs_list_dvalue_"] { overflow:hidden; }
+[class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_ccid_"], .st-key-pacs_list_dname,
+[class*="st-key-pacs_list_dvalue_"] { overflow:hidden; }
 :is([class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"], [class*="st-key-pacs_list_cexam_"],
-    .st-key-pacs_list_dname, [class*="st-key-pacs_list_dvalue_"])
+    [class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_ccid_"], .st-key-pacs_list_dname, [class*="st-key-pacs_list_dvalue_"])
   :is([data-testid="stElementContainer"], [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], p) {
   width:100% !important; max-width:100%; overflow:hidden; text-overflow:ellipsis;
 }
@@ -549,12 +550,16 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 [class*="st-key-pacs_list_th_"] {
   top:calc(11 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#6d6d6d;
 }
-.st-key-pacs_list_th_name { left:calc(27 * var(--u)); }
-.st-key-pacs_list_th_pid { left:calc(141 * var(--u)); }
-.st-key-pacs_list_th_mod { left:calc(259 * var(--u)); }
-.st-key-pacs_list_th_exam { left:calc(322 * var(--u)); }
-.st-key-pacs_list_th_time { right:calc(212 * var(--u)); }
-.st-key-pacs_list_th_status { right:calc(78 * var(--u)); }
+/* 칸 위치: 머리줄과 내용 칸이 같은 규칙을 쓴다 (화면 비율이 달라도 위아래가 맞도록).
+   환자명만 왼쪽 고정, 나머지는 표 너비의 % (Figma 1440 화면의 위치를 비율로 바꾼 값: 표 너비 832 기준) */
+.st-key-pacs_list_th_name, [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"] { left:calc(28 * var(--u)); }
+.st-key-pacs_list_th_pid, [class*="st-key-pacs_list_cpid_"] { left:16.5%; }
+.st-key-pacs_list_th_cid, [class*="st-key-pacs_list_ccid_"] { left:28%; }
+.st-key-pacs_list_th_exam, [class*="st-key-pacs_list_cexam_"] { left:43%; }
+/* 장비·등록 시간·상태: 칸 가운데 기준으로 가운데 정렬 */
+.st-key-pacs_list_th_mod, [class*="st-key-pacs_list_cmod_"] { left:38%; transform:translateX(-50%); text-align:center; }
+.st-key-pacs_list_th_time, [class*="st-key-pacs_list_ctime_"] { left:69.5%; transform:translateX(-50%); text-align:center; }
+.st-key-pacs_list_th_status, [class*="st-key-pacs_list_cbadge_"] { left:89.5%; transform:translateX(-50%); text-align:center; }
 .st-key-pacs_list_rows {
   flex:0 0 auto !important; min-height:0 !important; display:block !important;
   height:calc(479 * var(--u)) !important; max-height:none !important; overflow-y:auto !important; overflow-x:hidden;
@@ -570,31 +575,36 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   content:''; position:absolute; left:0; top:0; width:3px; height:100%; background:#292929; z-index:1;
 }
 [class*="st-key-pacs_list_cname_"] {
-  left:calc(28 * var(--u)); top:calc(6 * var(--u)); max-width:calc(108 * var(--u));
+  top:calc(6 * var(--u)); max-width:calc(108 * var(--u));
   font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#292929;
 }
 [class*="st-key-pacs_list_cmeta_"] {
-  left:calc(28 * var(--u)); top:calc(25 * var(--u)); max-width:calc(108 * var(--u));
+  top:calc(25 * var(--u)); max-width:calc(108 * var(--u));
   font-size:calc(9 * var(--u)); line-height:calc(14 * var(--u)); color:#7a7a7a;
 }
 [class*="st-key-pacs_list_cpid_"] {
-  left:calc(143 * var(--u)); top:calc(15 * var(--u)); font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#656565;
+  top:calc(15 * var(--u)); max-width:calc(11.5% - 8 * var(--u));   /* 케이스 ID 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#656565;
+}
+[class*="st-key-pacs_list_ccid_"] {
+  top:calc(15 * var(--u)); max-width:calc(10% - 22 * var(--u));   /* 장비 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#444; font-variant-numeric:tabular-nums;
 }
 [class*="st-key-pacs_list_cmod_"] {
-  left:calc(258 * var(--u)); top:calc(14 * var(--u)); width:calc(32 * var(--u)) !important; height:calc(21 * var(--u));
+  top:calc(14 * var(--u)); width:calc(32 * var(--u)) !important; height:calc(21 * var(--u));
   display:flex !important; align-items:center; justify-content:center;
   border:1px solid #d9d9d9; border-radius:calc(3 * var(--u)); background:#f4f4f4; text-align:center;
   font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); font-weight:500; color:#555;
 }
 [class*="st-key-pacs_list_cexam_"] {
-  left:calc(324 * var(--u)); right:calc(306 * var(--u)); top:calc(15 * var(--u));
+  right:calc(30.5% + 40 * var(--u)); top:calc(15 * var(--u));   /* 등록 시간 칸 앞에서 끝남 (넘치면 …) */
   font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
 }
 [class*="st-key-pacs_list_ctime_"] {
-  right:calc(228 * var(--u)); top:calc(15 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u));
-  color:#666; font-variant-numeric:tabular-nums; text-align:right;
+  top:calc(15 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u));
+  color:#666; font-variant-numeric:tabular-nums;
 }
-[class*="st-key-pacs_list_cbadge_"] { right:calc(47 * var(--u)); top:calc(12 * var(--u)); }
+[class*="st-key-pacs_list_cbadge_"] { top:calc(12 * var(--u)); }
 /* 줄 전체를 덮는 투명 선택 버튼 */
 :is([class*="st-key-pacs_list_row_"], [class*="st-key-pacs_list_selrow_"]) [data-testid="stElementContainer"]:has([data-testid="stButton"]) {
   position:absolute !important; inset:0; z-index:2; width:100% !important; height:100% !important;
@@ -1011,6 +1021,7 @@ def _render_row(index: int, exam: ExamRecord, selected: bool) -> None:
         _text(f"pacs_list_cname_{index}", exam.patient_name)
         _text(f"pacs_list_cmeta_{index}", _patient_meta(exam))
         _text(f"pacs_list_cpid_{index}", exam.patient_id)
+        _text(f"pacs_list_ccid_{index}", exam.case_id)
         _text(f"pacs_list_cmod_{index}", exam.modality, align="center")
         _text(f"pacs_list_cexam_{index}", exam.exam_name)
         _text(f"pacs_list_ctime_{index}", time_text, align="right")
@@ -1039,7 +1050,7 @@ def _render_table(
                         )
         with st.container(key="pacs_list_thead"):
             for name, label in (
-                ("name", "환자명"), ("pid", "환자 ID"), ("mod", "장비"),
+                ("name", "환자명"), ("pid", "환자 ID"), ("cid", "케이스 ID"), ("mod", "장비"),
                 ("exam", "검사명"), ("time", "등록 시간 ↓"), ("status", "상태"),
             ):
                 _text(f"pacs_list_th_{name}", label)

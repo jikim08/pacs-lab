@@ -664,10 +664,12 @@ html, body, .stApp, .stMain { background:#f7f8fa !important; }
   background:#f4f6f9 !important;
 }
 :is(.st-key-pacs_reg_field_pid, .st-key-pacs_reg_field_exam) [data-testid="InputInstructions"] { display:none !important; }
-/* 검사 장비 선택칸: 글자 x 11, 오른쪽 ▾ 아이콘 */
+/* 검사 장비 선택칸: 글자 x 11, 오른쪽 ▾ 아이콘 하나 */
 .st-key-pacs_reg_field_modality [data-testid="stSelectbox"] > div > div { display:flex; align-items:center; overflow:hidden; cursor:pointer; }
 .st-key-pacs_reg_field_modality [data-testid="stSelectbox"] input { flex:1 1 auto; min-width:0; cursor:pointer; }
-.st-key-pacs_reg_field_modality [data-testid="stSelectbox"] button {
+/* 처음 값이 없는 선택칸은 고른 뒤 "값 지우기" 버튼이 생긴다. 다른 장비는 다시 고르면 되므로 숨긴다 */
+.st-key-pacs_reg_field_modality [data-testid="stSelectbox"] button[aria-label="Clear value"] { display:none !important; }
+.st-key-pacs_reg_field_modality [data-testid="stSelectbox"] button:not([aria-label="Clear value"]) {
   flex:0 0 auto; width:calc(40 * var(--u)) !important; height:100% !important; padding:0 !important; border:0 !important;
   background:transparent @ICON_CHEVRON_DOWN@ right calc(11 * var(--u)) center / calc(18 * var(--u)) no-repeat !important;
 }

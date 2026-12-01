@@ -304,16 +304,16 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 /* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
 [class*="st-key-pacs_asg_stat_label_"], [class*="st-key-pacs_asg_stat_value_"], [class*="st-key-pacs_asg_stat_note_"],
 [class*="st-key-pacs_asg_th_"], [class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"],
-[class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_cexam_"], [class*="st-key-pacs_asg_ctime_"],
+[class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_ccid_"], [class*="st-key-pacs_asg_cexam_"], [class*="st-key-pacs_asg_ctime_"],
 .st-key-pacs_asg_load_title, .st-key-pacs_asg_load_sub,
 [class*="st-key-pacs_asg_rv_name_"], [class*="st-key-pacs_asg_rv_wait_"], [class*="st-key-pacs_asg_rv_count_"] {
   position:absolute !important; width:auto !important; white-space:nowrap;
 }
 /* 넘치면 말줄임(…)으로 자르는 글자 칸 */
 [class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"], [class*="st-key-pacs_asg_cexam_"],
-[class*="st-key-pacs_asg_rv_name_"] { overflow:hidden; }
+[class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_ccid_"], [class*="st-key-pacs_asg_rv_name_"] { overflow:hidden; }
 :is([class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"], [class*="st-key-pacs_asg_cexam_"],
-    [class*="st-key-pacs_asg_rv_name_"])
+    [class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_ccid_"], [class*="st-key-pacs_asg_rv_name_"])
   :is([data-testid="stElementContainer"], [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], p) {
   width:100% !important; max-width:100%; overflow:hidden; text-overflow:ellipsis;
 }
@@ -540,12 +540,15 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 .st-key-pacs_asg_assign button:hover:enabled { background:#3a3a3a !important; }
 .st-key-pacs_asg_assign button:disabled { background:#cfcfcf !important; border-color:#cfcfcf !important; cursor:not-allowed; }
 .st-key-pacs_asg_assign button p { color:#fff !important; font-size:calc(11 * var(--u)) !important; line-height:calc(17 * var(--u)) !important; font-weight:500 !important; }
-/* 머리글: 환자명 x 53, 환자 ID·검사명·등록 시간은 칸 가운데 정렬 */
+/* 칸 위치 (검사 목록과 같은 규칙): 머리줄과 내용 칸이 같은 규칙을 써서 화면 비율이 달라도 위아래가 맞는다.
+   환자명만 체크박스 옆 고정(x 53), 나머지는 표 너비의 % (Figma 1440 화면, 표 너비 760 기준) */
 .st-key-pacs_asg_thead { position:relative; flex:0 0 auto; height:calc(39 * var(--u)); background:#f8f8f8; }
 [class*="st-key-pacs_asg_th_"] { top:calc(11 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#6d6d6d; }
-.st-key-pacs_asg_th_name { left:calc(53 * var(--u)); }
-.st-key-pacs_asg_th_pid, [class*="st-key-pacs_asg_cpid_"] { left:calc(199 * var(--u)); transform:translateX(-50%); text-align:center; }
-.st-key-pacs_asg_th_exam, [class*="st-key-pacs_asg_cexam_"] { left:49.4%; transform:translateX(-50%); text-align:center; }
+.st-key-pacs_asg_th_name, [class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"] { left:calc(53 * var(--u)); }
+.st-key-pacs_asg_th_pid, [class*="st-key-pacs_asg_cpid_"] { left:23%; }
+.st-key-pacs_asg_th_cid, [class*="st-key-pacs_asg_ccid_"] { left:37%; }
+.st-key-pacs_asg_th_exam, [class*="st-key-pacs_asg_cexam_"] { left:48%; }
+/* 등록 시간: 칸 가운데 기준으로 가운데 정렬 */
 .st-key-pacs_asg_th_time, [class*="st-key-pacs_asg_ctime_"] { left:77.1%; transform:translateX(-50%); text-align:center; }
 .st-key-pacs_asg_rows {
   flex:0 0 auto !important; min-height:0 !important; display:block !important;
@@ -566,15 +569,23 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 }
 [class*="st-key-pacs_asg_selrow_"]::after { content:'✓'; background:#242424; border-color:#242424; }
 [class*="st-key-pacs_asg_cname_"] {
-  left:calc(53 * var(--u)); top:calc(6 * var(--u)); max-width:calc(110 * var(--u));
+  top:calc(6 * var(--u)); max-width:calc(110 * var(--u));
   font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#292929;
 }
 [class*="st-key-pacs_asg_cmeta_"] {
-  left:calc(53 * var(--u)); top:calc(25 * var(--u)); max-width:calc(110 * var(--u)); font-size:calc(9 * var(--u)); line-height:calc(14 * var(--u)); color:#7a7a7a;
+  top:calc(25 * var(--u)); max-width:calc(110 * var(--u)); font-size:calc(9 * var(--u)); line-height:calc(14 * var(--u)); color:#7a7a7a;
 }
-[class*="st-key-pacs_asg_cpid_"] { top:calc(16 * var(--u)); font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#656565; }
+[class*="st-key-pacs_asg_cpid_"] {
+  top:calc(16 * var(--u)); max-width:calc(14% - 12 * var(--u));   /* 케이스 ID 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#656565;
+}
+[class*="st-key-pacs_asg_ccid_"] {
+  top:calc(16 * var(--u)); max-width:calc(11% - 12 * var(--u));   /* 검사명 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#444; font-variant-numeric:tabular-nums;
+}
 [class*="st-key-pacs_asg_cexam_"] {
-  top:calc(15 * var(--u)); max-width:calc(26% - 8 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
+  right:calc(22.9% + 40 * var(--u)); top:calc(15 * var(--u));   /* 등록 시간 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
 }
 [class*="st-key-pacs_asg_ctime_"] {
   top:calc(15 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#666; font-variant-numeric:tabular-nums;
@@ -1071,8 +1082,9 @@ def _render_row(index: int, exam: ExamRecord, checked: bool) -> None:
     with st.container(key=f"pacs_asg_{'selrow' if checked else 'row'}_{index}"):
         _text(f"pacs_asg_cname_{index}", exam.patient_name)
         _text(f"pacs_asg_cmeta_{index}", exam_list.patient_meta(exam))
-        _text(f"pacs_asg_cpid_{index}", exam.patient_id, align="center")
-        _text(f"pacs_asg_cexam_{index}", exam.exam_name, align="center")
+        _text(f"pacs_asg_cpid_{index}", exam.patient_id)
+        _text(f"pacs_asg_ccid_{index}", exam.case_id)
+        _text(f"pacs_asg_cexam_{index}", exam.exam_name)
         _text(f"pacs_asg_ctime_{index}", exam.registered_at.astimezone(KST).strftime("%m.%d %H:%M"), align="center")
         st.button(
             f"{exam.patient_name} 검사 {'선택 해제' if checked else '선택'}",
@@ -1096,8 +1108,10 @@ def _render_table(tabs: dict[str, list[ExamRecord]], tab: str, selected: str | N
                     disabled=not selected, on_click=_on_assign,
                 )
         with st.container(key="pacs_asg_thead"):
-            for name, label in (("name", "환자명"), ("pid", "환자 ID"), ("exam", "검사명"), ("time", "등록 시간 ↓")):
-                _text(f"pacs_asg_th_{name}", label, align="center" if name != "name" else "left")
+            for name, label in (
+                ("name", "환자명"), ("pid", "환자 ID"), ("cid", "케이스 ID"), ("exam", "검사명"), ("time", "등록 시간 ↓"),
+            ):
+                _text(f"pacs_asg_th_{name}", label, align="center" if name == "time" else "left")
         with st.container(key="pacs_asg_rows"):
             if load_failed or not rows:
                 message = exam_list.MSG_LOAD_FAILED if load_failed else (MSG_NO_UNASSIGNED if tab == TAB_UNASSIGNED else MSG_NO_ASSIGNED)
