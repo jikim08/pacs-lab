@@ -17,10 +17,10 @@ from uuid import uuid4
 from src.exception import (
     ConflictError, NotFoundError, PermissionDeniedError, StorageError, ValidationError,
 )
-from src.models import Case, CaseAssignment, CaseHistory, CaseStatus, ReviewKind, ReviewRecord
+from src.models import Case, CaseAssignment, CaseHistory, CaseStatus, ReviewKind, ReviewRecord, User
 from src.repositories import case as cases, image as images, processing as processing_records
 from src.repositories import review as reviews
-from src.repositories.user import get_user
+from src.repositories.user import get_user, list_reviewers
 from src.services import access_policy
 
 
@@ -177,6 +177,13 @@ def can_assign(uid: str) -> bool:
         return False
     return True
 
+def list_assignable_reviewers(uid: str) -> list[User]:
+    """배정 창에서 고를 수 있는 검토 담당자 목록 (uid·name 포함). 배정 권한(관리자)이 있어야 한다.
+
+    사용처: ui/review_assign.py load_reviewers (배정 창 검토자 선택, 업무 현황)
+    """
+    _require_assigner(uid)
+    return list_reviewers()
 
 def get_assignees(uid: str, case_ids: Iterable[str]) -> dict[str, str | None]:
     """케이스별 현재 담당자 UID {case_id: uid, 미배정이면 None}. 빈 ID는 건너뛴다.
