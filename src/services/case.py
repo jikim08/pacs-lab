@@ -7,7 +7,8 @@ from src.models import CaseStatus
 from src.repositories.case import save_case, list_cases, get_case, search_cases
 from src.repositories.patient import patient_exists, get_patient
 from src.repositories.department import department_exists, get_department
-from src.services.access_policy import require_case_registration, require_case_read
+from src.services.access_policy import require_case_access, require_case_registration, require_case_read
+from src.repositories.review import get_case_assignment
 from src.exception import NotFoundError, ValidationError
 from src.repositories.image import list_case_files
 
@@ -116,7 +117,6 @@ def get_case_list(uid: str, limit: int = 50) -> list[dict]:
 # 없는 케이스는 NotFoundError
 # 환자·진료과 정보를 함께 반환, 참조 대상이 없으면 None (화면에서 찾을 수 없음 안내)
 # 영상 목록(원본·결과)을 "files"로 함께 반환 (등록 오래된 순)
-# 담당자·영상·처리 결과는 해당 저장 기능 구현 후 연결
 # 케이스의 원본 영상, 처리 결과 및 검토 상태를 확인한다고 했으니, 원본과 결과 모두 가져옴.
 # 실제 화면에서는 kind로 구분하면 됩니당~
 def get_case_detail(uid: str, case_id: str) -> dict:
@@ -130,6 +130,9 @@ def get_case_detail(uid: str, case_id: str) -> dict:
     if case is None:
         raise NotFoundError("존재하지 않는 케이스입니다.")
 
+    # 케이스별 권한: ADMIN·REGISTRAR 전체, REVIEWER는 배정된 케이스만
+    require_case_access(uid, case, get_case_assignment(case["case_id"]))
+
     patient_id = case.get("patient_id")
     department_id = case.get("department_id")
 
@@ -140,7 +143,6 @@ def get_case_detail(uid: str, case_id: str) -> dict:
         # 상세 조회 결과에 files 라는 key 하나 생김.
         "files": list_case_files(case["case_id"]),
     }
-
 
 
 # 검색어 입력값 정리: 없거나 빈 문자열이면 None(조건 없음)

@@ -11,7 +11,7 @@ from src.config import ALLOWED_IMAGE_EXTENSIONS, MAX_IMAGE_SIZE_BYTES
 from src.exception import NotFoundError, StorageError, ValidationError
 from src.models import Case, FileInfo
 from src.processing.image_io import decode_image
-from src.repositories import case as cases, file_storage, image as images
+from src.repositories import case as cases, file_storage, image as images, review as reviews
 from src.services import access_policy
 
 
@@ -100,15 +100,14 @@ def upload_original_image(
     return file_info
 
 def _require_case_read(uid: str, case_id: str) -> Case:
-    """사용자의 조회 권한을 검사하고 케이스를 조회한다.
+    """사용자의 케이스 조회 권한을 검사하고 케이스를 반환한다.
 
-    현재는 로그인 여부만 검사한다 (케이스별 권한은 require_case_access 구현 후 연결).
+    로그인 확인 → 케이스 조회(없으면 NotFoundError) → 케이스별 권한(require_case_access).
     """
-    # TODO: require_case_access 구현 후 아래로 교체 (케이스별 ASSIGNED/READ_ONLY 권한 검사)
-    #   case = _get_case(case_id)
-    #   access_policy.require_case_access(uid, case, cases.get_case_assignment(case["case_id"]))
     access_policy.require_case_read(uid)
-    return _get_case(case_id)
+    case = _get_case(case_id)
+    access_policy.require_case_access(uid, case, reviews.get_case_assignment(case["case_id"]))
+    return case
 
 
 def list_images(
