@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 import numpy as np
+from google.cloud import firestore
 
 from src.exception import ConflictError, NotFoundError, PermissionDeniedError, StorageError, ValidationError
 from src.processing.image_io import encode_png
@@ -125,8 +126,10 @@ class ResultRecordBatchTest(unittest.TestCase):
             records.save_processing_result_with_file(result, file)
         batch = db.batch.return_value
         created = [(call.args[0], call.args[1]) for call in batch.create.call_args_list]
+        # 처리 기록과 결과 파일 모두 저장 시각은 Firestore 서버 시각 (11/28 회의 E-1)
+        server_time = firestore.SERVER_TIMESTAMP
         self.assertEqual(created, [
-            (result_ref, {"case_id": "C01", "status": "COMPLETED", "created_at": now}),
-            (file_ref, {"case_id": "C01", "kind": "RESULT", "processing_result_id": "R01"}),
+            (result_ref, {"case_id": "C01", "status": "COMPLETED", "created_at": server_time}),
+            (file_ref, {"case_id": "C01", "kind": "RESULT", "processing_result_id": "R01", "created_at": server_time}),
         ])
         batch.commit.assert_called_once_with()

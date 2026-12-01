@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from google.api_core.exceptions import AlreadyExists, ServiceUnavailable
+from google.cloud import firestore
 
 from src.exception import ConflictError, StorageError, ValidationError
 from src.models import ProcessingResult
@@ -47,6 +48,8 @@ class ProcessingRepositoryTest(unittest.TestCase):
         self.collection.document.assert_called_once_with("R01")
         data = dict(result)
         del data["processing_result_id"]
+        # 저장 시각은 전달값과 관계없이 Firestore 서버 시각 (11/28 회의 E-1)
+        data["created_at"] = firestore.SERVER_TIMESTAMP
         self.document.create.assert_called_once_with(data)
 
         self.document.get.return_value = _snapshot(result)
