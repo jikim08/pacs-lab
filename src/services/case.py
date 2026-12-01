@@ -102,6 +102,23 @@ def create_case(
     return save_case(case_data)
 
 
+# 검사 등록 화면의 환자 조회 (환자번호를 입력하면 이름·성별·생년월일을 채움)
+# 등록 권한 필요, 빈 번호는 ValidationError, 없는 환자는 NotFoundError
+# 사용처: ui/case_register.py 환자번호 조회 버튼
+def get_patient_info(uid: str, patient_id: str) -> dict:
+    require_case_registration(uid)
+
+    patient_id = (patient_id or "").strip()
+    if not patient_id:
+        raise ValidationError("환자번호를 입력하세요.")
+
+    patient = get_patient(patient_id)
+    if patient is None:
+        raise NotFoundError("등록되지 않은 환자입니다.")
+
+    return patient
+
+
 # 케이스 목록 조회
 # 결과가 없으면 빈 리스트 반환 - 화면에서 빈 목록 안내
 def get_case_list(uid: str, limit: int = 50) -> list[dict]:
