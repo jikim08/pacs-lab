@@ -3,7 +3,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
-from src.exception import NotFoundError, ValidationError
+from src.exception import NotFoundError, ValidationError,PermissionDeniedError
 from src.services import case as case_service
 
 
@@ -68,9 +68,9 @@ class CreateCaseTest(ServiceTestBase):
         self.save_case.assert_not_called()
 
     def test_permission_error_stops_registration(self):
-        self.require.side_effect = PermissionError("등록 권한 없음")
+        self.require.side_effect = PermissionDeniedError("등록 권한 없음")
 
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(PermissionDeniedError):
             case_service.create_case(**VALID)
 
         self.save_case.assert_not_called()
