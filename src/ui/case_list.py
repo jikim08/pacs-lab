@@ -660,7 +660,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   left:calc(98 * var(--u)); max-width:calc(205 * var(--u)); white-space:pre;
   font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
 }
-.st-key-pacs_list_dvalue_0 { font-weight:500; }
+.st-key-pacs_list_dvalue_1 { font-weight:500; }  /* 검사명 강조 */
 .st-key-pacs_list_dlabel_0, .st-key-pacs_list_dvalue_0 { top:calc(150 * var(--u)); }
 .st-key-pacs_list_dlabel_1, .st-key-pacs_list_dvalue_1 { top:calc(178 * var(--u)); }
 .st-key-pacs_list_dlabel_2, .st-key-pacs_list_dvalue_2 { top:calc(206 * var(--u)); }
@@ -1060,11 +1060,11 @@ def _render_detail(user: CurrentUser, exam: ExamRecord | None) -> None:
             _text("pacs_list_dempty", MSG_NO_SELECTION, align="center")
             return
 
-        exam_time = exam.exam_at.astimezone(KST).strftime("%Y.%m.%d  %H:%M") if exam.exam_at else "-"
+        # 순서: 케이스 ID → 검사명(굵게) → 등록 시간 → 진료과 (진료과는 아직 연결하지 않아 "-")
         fields = [
-            ("검사명", exam.exam_name),
-            ("검사일시", exam_time),
             ("케이스 ID", exam.case_id),
+            ("검사명", exam.exam_name),
+            ("등록 시간", exam.registered_at.astimezone(KST).strftime("%Y.%m.%d  %H:%M")),
             ("진료과", exam.department),
         ]
         _text("pacs_list_dname", exam.patient_name)

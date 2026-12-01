@@ -57,7 +57,6 @@ class ExamRecord:
     patient_age: int | None
     modality: str  # 검사 장비 (exam_type): CT, MR, CR, US ...
     exam_name: str  # 검사명 (exam_info)
-    exam_at: datetime | None  # 검사 시각 (상세 패널에만 표시)
     registered_at: datetime  # 등록 시각 (목록 시간 표시·정렬·기간 검색 기준)
     status: str  # STATUS_OPTIONS 중 하나
     department: str  # 진료과 이름 (없으면 "")
@@ -128,7 +127,6 @@ def _exam_from_case(case: Mapping[str, object], assignee_uid: str | None) -> Exa
         patient_age=_age(patient.get("birth_date")),
         modality=clean(case.get("exam_type")),
         exam_name=clean(case.get("exam_info")),
-        exam_at=_to_datetime(case.get("exam_at")),
         registered_at=registered_at,
         status=status,
         department=clean(department.get("name")),
