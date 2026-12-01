@@ -1,11 +1,12 @@
-'''케이스를 DB에 저장 및 조회'''
+'''케이스를 DB에 저장·수정 및 조회'''
+from collections.abc import Callable
 from datetime import datetime
 
 from google.api_core.exceptions import GoogleAPICallError, RetryError
 from google.cloud import firestore
 from google.cloud.firestore_v1 import FieldFilter
 
-from src.exception import StorageError
+from src.exception import NotFoundError, StorageError
 from src.firebase_client import get_db
 
 
@@ -66,6 +67,31 @@ def list_cases(limit: int = 50) -> list[dict]:
     )
 
     return [{"case_id": doc.id, **doc.to_dict()} for doc in query.stream()]
+
+
+# 케이스 일부 필드 수정 (updated_at은 서버 시각). 없는 케이스는 NotFoundError
+# check(case)를 주면 같은 트랜잭션 안에서 최신 케이스로 먼저 확인한다 (예: 미배정인지).
+# 확인과 저장 사이에 배정되는 경우를 막기 위함: 배정(review 저장소)도 트랜잭션이라 겹치면 Firestore가 다시 실행하고,
+# 다시 실행할 때 check가 바뀐 상태를 보고 거절한다.
+# 사용처: services/case.py update_case (검사 수정)
+def update_case(case_id: str, fields: dict, check: Callable[[dict], None] | None = None) -> None:
+    db = get_db()
+    case_ref = db.collection("cases").document(case_id)
+    data = {**fields, "updated_at": firestore.SERVER_TIMESTAMP}
+
+    @firestore.transactional
+    def update_in_transaction(transaction) -> None:
+        document = case_ref.get(transaction=transaction)
+        if not document.exists:
+            raise NotFoundError("존재하지 않는 케이스입니다.")
+        if check is not None:
+            check({"case_id": document.id, **document.to_dict()})
+        transaction.update(case_ref, data)
+
+    try:
+        update_in_transaction(db.transaction())
+    except (GoogleAPICallError, RetryError) as error:
+        raise StorageError("케이스를 수정하지 못했습니다.") from error
 
 
 # DB에서 케이스 1건 조회, 없으면 None

@@ -6,11 +6,13 @@ DICOM은 영상만 쓴다. 파일 안의 환자·검사 정보(메타데이터)�
 저장: services.case.create_case(검사) + services.image.upload_original_image(영상)
       검사일은 저장하지 않고, 등록일은 등록한 시각(created_at, 서버 시각)이 된다.
       성공하면 화면을 비우고 검사 목록으로 이동(EVENT_NAVIGATE)하고, 결과는 검사 목록에서 알림으로 띄운다.
-수정 모드: start_edit(edit_target_from_case(case, files)) 후 "수정 저장"을 누르면 EVENT_UPDATE (저장은 app.py)
-          환자와 검사 장비는 바꾸지 않고, 검사명과 영상만 고친다.
+수정 모드: start_edit(edit_target_from_case(case, files)) 후 "수정 저장"을 누르면 이 화면이 바로 저장한다.
+          본인이 등록한 미배정 검사만, 환자와 검사 장비는 그대로 두고 검사명과 원본 영상(최소 1개)만 고친다.
+          저장 순서: services.case.update_case(검사명) → services.image.add_original_image(추가)
+                    → services.image.remove_original_image(빼기). 성공하면 등록과 같이 검사 목록으로 이동한다.
 권한: 등록 담당자만 연다 (사이드바 메뉴 + 화면 입구에서 layout.can_open 확인).
 
-app.py는 render(current_user)를 호출하고, 돌려받은 RegisterEvent로 화면 이동·수정 저장을 처리한다.
+app.py는 render(current_user)를 호출하고, 돌려받은 RegisterEvent로 화면을 옮긴다.
 - reset_state(): 다른 화면으로 갈 때 호출 (안 지우면 입력칸만 지워지고 불러온 파일이 남는다)
 - 수정 중이면 layout.render(..., page="검사 수정")으로 상단 바 이름을 바꾼다 (is_editing()).
 """
@@ -67,9 +69,7 @@ BADGE_EDIT = "기존 검사 · 수정 중"
 BADGE_EDIT_READY = "수정 준비 완료"
 
 # ── 화면 이동 이벤트 (RegisterEvent.kind) ─────────────────────────────────────
-EVENT_NAVIGATE = "navigate"  # 취소·등록 완료: target 화면으로 이동
-
-EVENT_UPDATE = "update_case"  # 수정 저장 (draft 포함)
+EVENT_NAVIGATE = "navigate"  # 취소·등록 완료·수정 완료: target 화면으로 이동
 TARGET_CASE_LIST = SCREEN_CASE_LIST  # 검사 목록
 
 # ── 안내 문구 ────────────────────────────────────────────────────────────────
@@ -81,6 +81,10 @@ MSG_PATIENT_FAILED = "환자 정보를 불러오지 못했습니다. 잠시 후 
 MSG_NEED_EXAM_NAME = "검사명을 입력하세요."
 MSG_NEED_MODALITY = "검사 장비를 선택하세요."
 MSG_NEED_FILES = "DICOM 영상을 불러오세요."
+MSG_NEED_ONE_FILE = "검사에는 영상이 최소 1개는 있어야 합니다."  # 수정 화면에서 영상을 모두 뺐을 때
+MSG_UPDATED = "검사를 수정했습니다."
+MSG_UPDATE_PARTIAL = "검사는 수정했지만 영상 {count}개를 처리하지 못했습니다: {names}"
+MSG_UPDATE_FAILED = "검사를 수정하지 못했습니다."
 MSG_FILES_TO_CHECK = "확인되지 않은 영상을 목록에서 빼 주세요."
 MSG_DUPLICATE_FILE = "이미 추가한 파일은 제외했습니다: {names}"
 MSG_ALREADY_REGISTERED = "이미 등록된 영상입니다. 목록에서 빼 주세요: {names}"
@@ -181,11 +185,10 @@ class CaseDraft:
 
 @dataclass(frozen=True)
 class RegisterEvent:
-    """render가 돌려주는 화면 이동·수정 저장 요청."""
+    """render가 돌려주는 화면 이동 요청."""
 
-    kind: str  # EVENT_NAVIGATE(취소 버튼·등록 완료) | EVENT_UPDATE(수정 저장)
-    target: str | None = None  # EVENT_NAVIGATE일 때
-    draft: CaseDraft | None = None  # EVENT_UPDATE일 때
+    kind: str  # EVENT_NAVIGATE (취소 버튼·등록 완료·수정 완료)
+    target: str | None = None  # 이동할 화면
 
 
 @dataclass(frozen=True)
@@ -349,7 +352,7 @@ def _saved_ids(files: tuple[DicomFile, ...]) -> set[str]:
 
 
 def _summarize_edit(files: tuple[DicomFile, ...], exam_name: str, edit: EditTarget) -> FormSummary:
-    """수정 화면: 기존 검사 값을 쓰고, 검사명이나 영상이 바뀌었을 때만 수정 저장 가능."""
+    """수정 화면: 기존 검사 값을 쓰고, 검사명이나 영상이 바뀌었을 때만 수정 저장 가능 (영상은 최소 1개)."""
     usable = [item for item in files if item.status in (FILE_OK, FILE_SAVED)]
     problem_count = len(files) - len(usable)
     changed = (
@@ -359,6 +362,8 @@ def _summarize_edit(files: tuple[DicomFile, ...], exam_name: str, edit: EditTarg
     )
     if problem_count:
         reason = MSG_FILES_TO_CHECK
+    elif not usable:
+        reason = MSG_NEED_ONE_FILE
     elif not exam_name.strip():
         reason = MSG_NEED_EXAM_NAME
     elif not changed:
@@ -864,8 +869,8 @@ _STYLE = (
 
 # ── 이벤트 처리 (버튼 콜백) ──────────────────────────────────────────────────
 
-def _emit(kind: str, target: str | None = None, draft: CaseDraft | None = None) -> None:
-    st.session_state[_EVENT_KEY] = RegisterEvent(kind=kind, target=target, draft=draft)
+def _emit(kind: str, target: str | None = None) -> None:
+    st.session_state[_EVENT_KEY] = RegisterEvent(kind=kind, target=target)
 
 
 def _form_key(name: str) -> str:
@@ -963,7 +968,7 @@ def _on_cancel() -> None:
 
 
 def _on_submit(exam_key: str) -> None:
-    """검사 등록: 저장하고 검사 목록으로 이동. 수정 저장: EVENT_UPDATE를 app.py로 보냄."""
+    """검사 등록·수정 저장: 저장하고 검사 목록으로 이동 (실패하면 화면에 남아 안내)."""
     files = _files()
     exam_name = str(st.session_state.get(exam_key) or "")
     patient, modality = _current_patient(), _current_modality()
@@ -973,23 +978,57 @@ def _on_submit(exam_key: str) -> None:
     if user is None or not summarize(files, exam_name, patient, modality, edit).can_submit:
         return
     draft = build_draft(user, files, exam_name, patient, modality, edit)
-    if edit:
-        _emit(EVENT_UPDATE, draft=draft)
-        return
+    failed_message, done_message, partial_message = (
+        (MSG_UPDATE_FAILED, MSG_UPDATED, MSG_UPDATE_PARTIAL) if edit else (MSG_REGISTER_FAILED, MSG_REGISTERED, MSG_UPLOAD_PARTIAL)
+    )
     try:
-        failed = register_case(user, draft)
+        failed = update_registered_case(user, draft, edit) if edit else register_case(user, draft)
     except (AppError, PermissionError) as error:
-        st.session_state[_NOTICE_KEY] = str(error) or MSG_REGISTER_FAILED  # 화면은 그대로 두고 다시 시도
+        st.session_state[_NOTICE_KEY] = str(error) or failed_message  # 화면은 그대로 두고 다시 시도
         return
     except Exception:
-        _logger.exception("검사 등록 실패")
-        st.session_state[_NOTICE_KEY] = MSG_REGISTER_FAILED
+        _logger.exception("검사 수정 실패" if edit else "검사 등록 실패")
+        st.session_state[_NOTICE_KEY] = failed_message
         return
     exam_list.refresh_exams()
     reset_state()
-    message = MSG_UPLOAD_PARTIAL.format(count=len(failed), names=", ".join(failed)) if failed else MSG_REGISTERED
+    message = partial_message.format(count=len(failed), names=", ".join(failed)) if failed else done_message
     layout.notify(message, TARGET_CASE_LIST)  # 검사 목록이 열릴 때 띄움
     _emit(EVENT_NAVIGATE, TARGET_CASE_LIST)
+
+
+def update_registered_case(user: CurrentUser, draft: CaseDraft, edit: EditTarget) -> list[str]:
+    """검사 수정 저장. 처리하지 못한 영상을 "이름 (추가/빼기: 이유)"로 돌려준다.
+
+    순서: 검사명 수정(services.case.update_case) → 새 영상 추가 → 뺀 영상 삭제.
+    - 검사명 수정이 수정 가능 여부(본인 등록·미배정)를 확정하므로 먼저 하고, 실패하면 그대로 올린다(아무것도 바뀌지 않음).
+    - 빼기를 마지막에 해서, 추가가 실패해도 기존 영상을 잃지 않는다.
+    """
+    from src.services.case import update_case
+    from src.services.image import add_original_image, remove_original_image
+
+    update_case(user.uid, draft.case_id, draft.exam_name)
+    failed = []
+    for item in draft.new_files:
+        try:
+            add_original_image(user.uid, draft.case_id, item.file_name, item.data)
+        except Exception as error:
+            _logger.warning("수정 중 영상 추가 실패: %s", item.file_name, exc_info=True)
+            failed.append(_failure_text(item.file_name, "추가", error))
+    names = {item.saved_file_id: item.file_name for item in edit.files}
+    for file_id in draft.removed_file_ids:
+        try:
+            remove_original_image(user.uid, draft.case_id, file_id)
+        except Exception as error:
+            _logger.warning("수정 중 영상 빼기 실패: %s", file_id, exc_info=True)
+            failed.append(_failure_text(names.get(file_id, file_id), "빼기", error))
+    return failed
+
+
+def _failure_text(name: str, action: str, error: Exception) -> str:
+    """처리하지 못한 영상 안내 (알려진 오류면 이유까지)."""
+    reason = str(error) if isinstance(error, (AppError, PermissionError)) and str(error) else ""
+    return f"{name} ({action}: {reason})" if reason else f"{name} ({action})"
 
 
 def register_case(user: CurrentUser, draft: CaseDraft) -> list[str]:

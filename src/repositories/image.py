@@ -103,6 +103,19 @@ def find_original_by_sha256(sha256: str) -> FileInfo | None:
     return _to_file_info(documents[0]) if documents else None
 
 
+def delete_file_info(file_id: str) -> None:
+    """파일 정보 문서를 지운다 (없으면 아무것도 하지 않음). 저장소의 실제 파일은 따로 지운다(file_storage.delete_file).
+
+    사용처: services/image.py remove_original_image (검사 수정에서 영상 빼기)
+    """
+    _validate_id(file_id, "file_id")
+
+    try:
+        get_db().collection(_FILES_COLLECTION).document(file_id).delete()
+    except (GoogleAPICallError, RetryError) as error:
+        raise StorageError("파일 정보를 삭제하지 못했습니다.") from error
+
+
 def save_file_info(file_info: FileInfo) -> None:
     """지정된 file_id로 파일 정보를 신규 저장한다.
 

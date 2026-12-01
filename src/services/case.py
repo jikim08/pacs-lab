@@ -5,11 +5,12 @@ from typing import get_args
 
 from src.models import CaseStatus
 from src.repositories.case import save_case, list_cases, get_case, search_cases
+from src.repositories.case import update_case as update_case_fields
 from src.repositories.patient import patient_exists, get_patient, get_patients
 from src.repositories.department import department_exists, get_department
 from src.services.access_policy import require_case_access, require_case_registration, require_case_read
 from src.repositories.review import get_case_assignment
-from src.exception import NotFoundError, ValidationError
+from src.exception import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from src.repositories.image import list_case_files
 
 
@@ -73,6 +74,65 @@ def create_case(
 
     #repositories에 저장 요청
     return save_case(case_data)
+
+
+# ── 검사 수정 (2026-12-02: 본인이 등록한 미배정 검사만, 검사명과 원본 영상만 고칠 수 있다) ──
+
+MAX_EXAM_INFO_CHARS = 100  # 검사명 최대 글자 수 (등록 화면 입력칸과 같음)
+
+MSG_EDIT_NOT_OWNER = "본인이 등록한 검사만 수정할 수 있습니다."
+# 미배정이 아니면 수정할 수 없다 (검사 목록 수정 버튼 안내와 같은 문구)
+MSG_EDIT_BLOCKED_BY_STATUS = {
+    "배정 완료": "검토 담당자가 배정되어 지금은 수정할 수 없습니다.",
+    "검토 중": "검토가 진행 중이라 지금은 수정할 수 없습니다.",
+    "검토 완료": "검토가 끝난 검사는 수정할 수 없습니다.",
+}
+MSG_EDIT_NOT_NOW = "지금은 수정할 수 없습니다."
+
+
+def _check_editable(uid: str, case: dict) -> None:
+    """본인이 등록한 미배정 검사인지 (아니면 PermissionDeniedError / ConflictError)."""
+    if (case.get("created_by") or "").strip() != uid:
+        raise PermissionDeniedError(MSG_EDIT_NOT_OWNER)
+    status = case.get("status")
+    if status != _INITIAL_STATUS:
+        raise ConflictError(MSG_EDIT_BLOCKED_BY_STATUS.get(status, MSG_EDIT_NOT_NOW))
+
+
+# 검사를 고칠 수 있는지 확인하고 케이스를 돌려준다
+# 등록 담당자 + 본인이 등록 + 미배정. 없는 케이스는 NotFoundError
+# 사용처: update_case, services/image.py 검사 수정의 영상 추가·빼기
+def require_case_editable(uid: str, case_id: str) -> dict:
+    uid = (uid or "").strip()
+    require_case_registration(uid)
+
+    if not case_id or not case_id.strip():
+        raise ValidationError("케이스 ID가 필요합니다.")
+
+    case = get_case(case_id.strip())
+    if case is None:
+        raise NotFoundError("존재하지 않는 케이스입니다.")
+
+    _check_editable(uid, case)
+    return case
+
+
+# 검사명 수정 (환자·장비·상태·등록자는 바꾸지 않는다)
+# 미배정 확인과 저장을 한 트랜잭션으로 해서, 그사이 배정되면 ConflictError로 거절한다
+# 영상 추가·빼기보다 먼저 불러 수정 가능 여부를 확정한다 (검사명이 그대로여도 updated_at만 바뀜)
+# 사용처: ui/case_register.py 검사 수정 저장
+def update_case(uid: str, case_id: str, exam_info: str) -> None:
+    if not isinstance(exam_info, str):
+        raise ValidationError("검사명 형식이 올바르지 않습니다.")
+    exam_info = exam_info.strip()
+    if not exam_info:
+        raise ValidationError("검사명을 입력하세요.")
+    if len(exam_info) > MAX_EXAM_INFO_CHARS:
+        raise ValidationError(f"검사명은 {MAX_EXAM_INFO_CHARS}자 이하로 입력하세요.")
+
+    case = require_case_editable(uid, case_id)
+    uid = uid.strip()
+    update_case_fields(case["case_id"], {"exam_info": exam_info}, check=lambda latest: _check_editable(uid, latest))
 
 
 # 검사 등록 화면의 환자 조회 (환자번호를 입력하면 이름·성별·생년월일을 채움)

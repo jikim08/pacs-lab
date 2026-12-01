@@ -4,6 +4,7 @@
 이미지 디코딩·손상 확인·크기 추출은 processing/image_io.py를 호출한다.
 '''
 import hashlib
+import logging
 from datetime import datetime, timezone
 from pathlib import PurePath
 from uuid import uuid4
@@ -13,7 +14,11 @@ from src.exception import ConflictError, NotFoundError, StorageError, Validation
 from src.models import Case, FileInfo
 from src.processing.image_io import decode_image
 from src.repositories import case as cases, file_storage, image as images, review as reviews
+from src.repositories import processing as processing_records
 from src.services import access_policy
+from src.services import case as case_service
+
+_logger = logging.getLogger(__name__)
 
 
 # 확장자별 MIME 형식 (files.content_type에 저장)
@@ -124,6 +129,52 @@ def upload_original_image(
         raise
 
     return file_info
+
+# ── 검사 수정: 원본 영상 추가·빼기 (본인이 등록한 미배정 검사만) ─────────────────
+
+MSG_NOT_CASE_ORIGINAL = "이 검사의 원본 영상이 아닙니다."
+MSG_HAS_PROCESSING_RESULT = "처리 결과가 있는 영상은 뺄 수 없습니다."
+MSG_LAST_IMAGE = "검사에는 영상이 최소 1개는 있어야 합니다."
+
+
+def add_original_image(uid: str, case_id: str, original_name: str, file_bytes: bytes) -> FileInfo:
+    """검사 수정에서 원본 영상을 추가한다. 수정할 수 있는 검사인지 먼저 확인한 뒤 upload_original_image와 같다.
+
+    수정 불가: PermissionDeniedError(본인 검사 아님) / ConflictError(미배정 아님)
+    이미 등록된 영상: ConflictError, 그 밖의 오류는 upload_original_image와 같다.
+    사용처: ui/case_register.py 검사 수정 저장
+    """
+    case_service.require_case_editable(uid, case_id)
+    return upload_original_image(uid, case_id, original_name, file_bytes)
+
+
+def remove_original_image(uid: str, case_id: str, file_id: str) -> None:
+    """검사 수정에서 원본 영상을 뺀다 (files 문서를 지운 뒤 저장소 파일을 지운다).
+
+    수정 불가: PermissionDeniedError / ConflictError (require_case_editable)
+    없는 영상: NotFoundError, 이 검사의 원본이 아님: ValidationError
+    처리 결과가 있는 영상, 마지막 남은 영상: ConflictError
+    문서를 먼저 지우므로 저장소 파일 삭제가 실패해도 화면에는 남지 않는다(파일만 남고 로그를 남김).
+    사용처: ui/case_register.py 검사 수정 저장 (영상 추가를 마친 뒤 부른다)
+    """
+    case = case_service.require_case_editable(uid, case_id)
+    file_info = images.get_file_info(file_id)
+    if file_info is None:
+        raise NotFoundError("존재하지 않는 영상입니다.")
+    if file_info.get("case_id") != case["case_id"] or file_info.get("kind") != "ORIGINAL":
+        raise ValidationError(MSG_NOT_CASE_ORIGINAL)
+
+    if processing_records.list_processing_results(case["case_id"], input_file_id=file_info["file_id"]):
+        raise ConflictError(MSG_HAS_PROCESSING_RESULT)
+    if len(images.list_case_files(case["case_id"], "ORIGINAL")) <= 1:
+        raise ConflictError(MSG_LAST_IMAGE)
+
+    images.delete_file_info(file_info["file_id"])
+    try:
+        file_storage.delete_file(file_info["storage_path"])
+    except StorageError:
+        _logger.warning("영상 파일을 지우지 못했습니다 (문서는 삭제됨): %s", file_info["storage_path"], exc_info=True)
+
 
 def _require_case_read(uid: str, case_id: str) -> Case:
     """사용자의 케이스 조회 권한을 검사하고 케이스를 반환한다.
