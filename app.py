@@ -4,11 +4,27 @@ import streamlit as st
 
 from src.auth import session
 from src.exception import AppError, AuthenticationError, PermissionDeniedError
-from src.ui import login
+from src.ui import case_list, login
+from src.ui.components import layout
+from src.ui.components.user import current_user_from_profile
 
 
 logger = logging.getLogger(__name__)
+PAGE_KEY = "_pacs_app_page"
+CASE_KEY = "_pacs_app_case_id"
 NOTICE_KEY = "_pacs_app_notice"
+
+DEFAULT_PAGE = layout.SCREEN_CASE_LIST
+CONNECTED_PAGES = {layout.SCREEN_CASE_LIST}
+
+
+def move_to(target, *, case_id=None):
+    """현재 화면과 선택한 검사 ID를 저장하고 화면을 다시 실행한다."""
+    if case_id is not None:
+        st.session_state[CASE_KEY] = case_id
+
+    st.session_state[PAGE_KEY] = target
+    st.rerun()
 
 
 def show_login():
@@ -21,7 +37,24 @@ def show_login():
 
     if result is not None:
         # 로그인 함수에서 저장한 세션으로 사용자 정보를 다시 확인한다.
+        st.session_state[PAGE_KEY] = DEFAULT_PAGE
         st.rerun()
+
+
+def render_page(page, user):
+    """현재 연결된 화면의 본문을 표시한다."""
+    if page == layout.SCREEN_CASE_LIST:
+        event = case_list.render(user)
+
+        if event is None or not event.case_id:
+            return
+
+        st.session_state[CASE_KEY] = event.case_id
+
+        if event.kind == case_list.EVENT_OPEN_VIEWER:
+            st.toast("영상 뷰어는 아직 연결되지 않았습니다.")
+        elif event.kind == case_list.EVENT_EDIT:
+            st.toast("검사 수정 화면은 아직 연결되지 않았습니다.")
 
 
 def main():
@@ -40,10 +73,28 @@ def main():
         return
 
     st.session_state.pop("_pacs_login_password", None)
+    user = current_user_from_profile(profile)
 
-    st.title("교육용 PACS")
-    st.success("로그인되었습니다.")
-    st.write(f"{profile.get('name') or profile['uid']}님, 환영합니다.")
+    screens = [
+        screen
+        for screen in layout.allowed_screens(user.uid)
+        if screen in CONNECTED_PAGES
+    ]
+    page = st.session_state.get(PAGE_KEY, DEFAULT_PAGE)
+
+    if page not in screens:
+        move_to(DEFAULT_PAGE)
+
+    target = layout.render(active=page, screens=screens, user=user)
+
+    if target == layout.LOGOUT:
+        session.logout()
+        st.rerun()
+
+    if target is not None:
+        move_to(target)
+
+    render_page(page, user)
 
 
 if __name__ == "__main__":
