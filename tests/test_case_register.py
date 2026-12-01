@@ -122,6 +122,8 @@ class GetCaseDetailFilesTest(ServiceTestBase):
 
     def setUp(self):
         self.mock("require_case_read")
+        self.mock("require_case_access")
+        self.mock("get_case_assignment", return_value=None)
         self.mock(
             "get_case",
             side_effect=lambda c: {"case_id": "C1", "patient_id": "P1", "department_id": "D1"} if c == "C1" else None,
