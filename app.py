@@ -3,8 +3,16 @@ import logging
 import streamlit as st
 
 from src.auth import session
-from src.exception import AppError, AuthenticationError, PermissionDeniedError
-from src.ui import case_list, case_register, login, review_assign
+from src.exception import (
+    AppError,
+    AuthenticationError,
+    PermissionDeniedError,
+    ValidationError,
+)
+from src.processing.image_io import decode_image, read_dicom_pixel_spacing
+from src.services.case import get_case_detail
+from src.services.image import download_image
+from src.ui import case_detail, case_list, case_register, login, review_assign
 from src.ui.components import layout
 from src.ui.components.user import current_user_from_profile
 
@@ -19,6 +27,7 @@ CONNECTED_PAGES = {
     layout.SCREEN_CASE_LIST,
     layout.SCREEN_CASE_REGISTER,
     layout.SCREEN_REVIEW_ASSIGN,
+    layout.SCREEN_IMAGE_VIEWER,
 }
 
 
@@ -50,6 +59,68 @@ def show_login():
         st.rerun()
 
 
+def render_viewer(user):
+    """선택한 검사의 실제 원본 영상을 조회 전용으로 표시한다."""
+    if st.button("검사 목록으로", key="_pacs_app_viewer_back"):
+        move_to(DEFAULT_PAGE)
+
+    case_id = st.session_state.get(CASE_KEY)
+    viewer_key = f"pacs-app-viewer-{user.uid}"
+
+    if not case_id:
+        case_detail.render(case=None, source=None, key=viewer_key)
+        return
+
+    # 검사 상세 조회 함수에서 케이스별 접근 권한도 검사한다.
+    case = get_case_detail(user.uid, case_id)
+    originals = [
+        info for info in case.get("files", [])
+        if info.get("kind") == "ORIGINAL"
+    ]
+
+    if not originals:
+        case_detail.render(case=case, source=None, key=viewer_key)
+        return
+
+    files_by_id = {info["file_id"]: info for info in originals}
+    file_key = f"_pacs_app_viewer_file_{user.uid}_{case_id}"
+
+    if st.session_state.get(file_key) not in files_by_id:
+        st.session_state[file_key] = originals[0]["file_id"]
+
+    file_id = st.selectbox(
+        "원본 영상 선택",
+        options=list(files_by_id),
+        format_func=lambda value: (
+            files_by_id[value].get("original_name") or value
+        ),
+        key=file_key,
+    )
+
+    # 저장소의 실제 파일을 읽는다. 여기서도 접근 권한을 검사한다.
+    info, data = download_image(user.uid, file_id)
+
+    if info["case_id"] != case_id or info["kind"] != "ORIGINAL":
+        raise ValidationError("선택한 검사의 원본 영상이 아닙니다.")
+
+    source = case_detail.ViewerSource(
+        file_id=info["file_id"],
+        name=info["original_name"],
+        pixels=decode_image(data),
+        content_type=info["content_type"],
+        modality=case.get("exam_type"),
+        view_position=(case.get("dicom_meta") or {}).get("view_position"),
+        pixel_spacing=read_dicom_pixel_spacing(data),
+    )
+
+    case_detail.render(
+        case=case,
+        source=source,
+        key=viewer_key,
+        allow_analysis=False,
+    )
+
+
 def render_page(page, user):
     """현재 연결된 화면의 본문을 표시한다."""
     if page == layout.SCREEN_CASE_LIST:
@@ -61,7 +132,7 @@ def render_page(page, user):
         st.session_state[CASE_KEY] = event.case_id
 
         if event.kind == case_list.EVENT_OPEN_VIEWER:
-            st.toast("영상 뷰어는 아직 연결되지 않았습니다.")
+            move_to(layout.SCREEN_IMAGE_VIEWER, case_id=event.case_id)
         elif event.kind == case_list.EVENT_EDIT:
             st.toast("검사 수정 화면은 아직 연결되지 않았습니다.")
 
@@ -78,6 +149,9 @@ def render_page(page, user):
 
     elif page == layout.SCREEN_REVIEW_ASSIGN:
         review_assign.render(user)
+
+    elif page == layout.SCREEN_IMAGE_VIEWER:
+        render_viewer(user)
 
 
 def main():
