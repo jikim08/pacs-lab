@@ -10,10 +10,13 @@ from src.exception import (
     ValidationError,
 )
 from src.processing.image_io import decode_image, read_dicom_pixel_spacing
+from src.repositories.review import get_case_assignment
+from src.services import review as review_service
+from src.services.access_policy import require_case_review
 from src.services.case import get_case_detail
 from src.services.image import download_image
 from src.ui import case_detail, case_list, case_register, login, review_assign
-from src.ui.components import layout
+from src.ui.components import exam_list, layout
 from src.ui.components.user import current_user_from_profile
 
 
@@ -60,7 +63,7 @@ def show_login():
 
 
 def render_viewer(user):
-    """선택한 검사의 실제 원본 영상을 조회 전용으로 표시한다."""
+    """선택한 검사의 실제 원본 영상과 검토 기능을 연결한다."""
     if st.button("검사 목록으로", key="_pacs_app_viewer_back"):
         move_to(DEFAULT_PAGE)
 
@@ -113,11 +116,49 @@ def render_viewer(user):
         pixel_spacing=read_dicom_pixel_spacing(data),
     )
 
+    assignment = get_case_assignment(case_id)
+    try:
+        require_case_review(user.uid, case, assignment)
+        can_review = True
+    except PermissionDeniedError:
+        can_review = False
+
+    records = review_service.list_review_records(user.uid, case_id)
+
+    def start_review():
+        review_service.start_review(user.uid, case_id)
+        exam_list.refresh_exams()
+
+    def complete_review():
+        review_service.complete_review(user.uid, case_id)
+        exam_list.refresh_exams()
+
+    def save_memo(original_id, result_id, content):
+        review_service.save_memo(
+            user.uid, case_id, original_id, result_id, content
+        )
+
+    def save_report(content):
+        review_service.save_report(user.uid, case_id, content)
+
+    completion_reason = None
+    if can_review and case["status"] == "검토 중":
+        completion_reason = review_service.get_completion_block_reason(
+            user.uid, case_id
+        )
+
     case_detail.render(
         case=case,
         source=source,
         key=viewer_key,
-        allow_analysis=False,
+        allow_analysis=can_review,
+        processing_uid=user.uid,
+        review_records=records,
+        start_review=start_review if can_review else None,
+        complete_review=complete_review if can_review else None,
+        save_memo=save_memo if can_review else None,
+        save_report=save_report if can_review else None,
+        completion_block_reason=completion_reason,
     )
 
 
