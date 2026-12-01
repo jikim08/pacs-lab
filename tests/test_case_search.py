@@ -42,10 +42,10 @@ class SearchCasesRepositoryTest(unittest.TestCase):
 
         self.collection = self.get_db.return_value.collection.return_value
         documents = [
-            make_snapshot("A", status="검토 대기", exam_type="CR", created_at=at(1)),
+            make_snapshot("A", status="미배정", exam_type="CR", created_at=at(1)),
             make_snapshot("B", status="검토 중", exam_type="CT", created_at=at(3)),
-            make_snapshot("C", status="검토 대기", exam_type="CR", created_at=at(5)),
-            make_snapshot("NO_TIME", status="검토 대기", exam_type="CR"),
+            make_snapshot("C", status="미배정", exam_type="CR", created_at=at(5)),
+            make_snapshot("NO_TIME", status="미배정", exam_type="CR"),
         ]
         # where를 몇 번 붙여도 같은 문서 목록을 돌려주도록 설정
         self.collection.stream.return_value = documents
@@ -57,14 +57,14 @@ class SearchCasesRepositoryTest(unittest.TestCase):
         self.collection.where.assert_not_called()
 
     def test_status_only(self):
-        result = case_repository.search_cases(status="검토 대기")
+        result = case_repository.search_cases(status="미배정")
 
         self.assertEqual(ids(result), ["C", "A"])
         condition = self.collection.where.call_args.kwargs["filter"]
-        self.assertEqual((condition.field_path, condition.value), ("status", "검토 대기"))
+        self.assertEqual((condition.field_path, condition.value), ("status", "미배정"))
 
     def test_status_and_exam_type_are_both_applied(self):
-        result = case_repository.search_cases(status="검토 대기", exam_type="CT")
+        result = case_repository.search_cases(status="미배정", exam_type="CT")
         self.assertEqual(result, [])
 
     def test_period_includes_start_and_excludes_end(self):
@@ -75,7 +75,7 @@ class SearchCasesRepositoryTest(unittest.TestCase):
         self.assertNotIn("NO_TIME", ids(case_repository.search_cases()))
 
     def test_case_id_uses_direct_lookup_and_other_conditions(self):
-        case_a = {"case_id": "A", "status": "검토 대기", "exam_type": "CR", "created_at": at(1)}
+        case_a = {"case_id": "A", "status": "미배정", "exam_type": "CR", "created_at": at(1)}
         with patch.object(case_repository, "get_case", side_effect=lambda c: case_a if c == "A" else None):
             self.assertEqual(ids(case_repository.search_cases(case_id="A")), ["A"])
             self.assertEqual(case_repository.search_cases(case_id="A", status="검토 중"), [])

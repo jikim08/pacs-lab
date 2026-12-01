@@ -19,7 +19,7 @@ _KST = timezone(timedelta(hours=9))
 _CASE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 # 케이스 등록 시 초기 상태 (models.CaseStatus 값만 허용)
-# 초기값을 "검토 대기" 라는 문자열로 작성하면, 오타를 내도 아무도 잡지 못함. 그렇기에 상수로 저장.
+# 초기값을 "미배정" 이라는 문자열로 작성하면, 오타를 내도 아무도 잡지 못함. 그렇기에 상수로 저장.
 _INITIAL_STATUS: CaseStatus = "미배정"
 
 
@@ -180,7 +180,8 @@ def search_case_list(
 
     status = _optional_text(status, "검토 상태")
     if status is not None and status not in get_args(CaseStatus):
-        raise ValidationError("검토 상태는 검토 대기, 검토 중, 검토 완료 중 하나여야 합니다.")
+        allowed = ", ".join(get_args(CaseStatus))
+        raise ValidationError(f"검토 상태는 {allowed} 중 하나여야 합니다.")
 
     exam_type = _optional_text(exam_type, "검사 종류")
 

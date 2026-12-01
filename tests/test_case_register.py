@@ -44,7 +44,7 @@ class CreateCaseTest(ServiceTestBase):
 
         self.assertEqual(case_id, "C1")
         self.assertEqual(self.saved()["exam_type"], "CR")
-        self.assertEqual(self.saved()["status"], "검토 대기")
+        self.assertEqual(self.saved()["status"], "미배정")
 
     def test_missing_required_field_is_rejected(self):
         for field in ["patient_id", "department_id", "exam_type"]:

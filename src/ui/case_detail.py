@@ -2,6 +2,8 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import get_args
+
 
 import numpy as np
 import streamlit as st
@@ -273,7 +275,7 @@ def _render_case_list(
             label_visibility="collapsed", key=f"{key}-case-assignment",
         ) == "내게 배정"
         status = st.selectbox(
-            "검토 상태", ("전체 상태", "검토 대기", "검토 중", "검토 완료"),
+            "검토 상태", ("전체 상태", *get_args(CaseStatus)),
             key=f"{key}-case-status",
         )
         matches = [
@@ -528,7 +530,7 @@ def render(
             with st.container(width="content", gap="xxsmall"):
                 st.subheader(f"{case['case_id']} · {case['exam_type']}")
                 st.caption(case["status"])
-            if (start_review is not None and case["status"] == "검토 대기"
+            if (start_review is not None and case["status"] == "배정 완료"
                     and st.button("검토 시작", type="primary", key=f"{key}-start")):
                 try:
                     start_review()
