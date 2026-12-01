@@ -4,7 +4,7 @@ import streamlit as st
 
 from src.auth import session
 from src.exception import AppError, AuthenticationError, PermissionDeniedError
-from src.ui import case_list, login
+from src.ui import case_list, case_register, login
 from src.ui.components import layout
 from src.ui.components.user import current_user_from_profile
 
@@ -15,11 +15,19 @@ CASE_KEY = "_pacs_app_case_id"
 NOTICE_KEY = "_pacs_app_notice"
 
 DEFAULT_PAGE = layout.SCREEN_CASE_LIST
-CONNECTED_PAGES = {layout.SCREEN_CASE_LIST}
+CONNECTED_PAGES = {
+    layout.SCREEN_CASE_LIST,
+    layout.SCREEN_CASE_REGISTER,
+}
 
 
 def move_to(target, *, case_id=None):
     """현재 화면과 선택한 검사 ID를 저장하고 화면을 다시 실행한다."""
+    current = st.session_state.get(PAGE_KEY, DEFAULT_PAGE)
+
+    if current == layout.SCREEN_CASE_REGISTER and target != current:
+        case_register.reset_state()
+
     if case_id is not None:
         st.session_state[CASE_KEY] = case_id
 
@@ -55,6 +63,17 @@ def render_page(page, user):
             st.toast("영상 뷰어는 아직 연결되지 않았습니다.")
         elif event.kind == case_list.EVENT_EDIT:
             st.toast("검사 수정 화면은 아직 연결되지 않았습니다.")
+
+    elif page == layout.SCREEN_CASE_REGISTER:
+        event = case_register.render(user)
+
+        if event is None:
+            return
+
+        if event.kind == case_register.EVENT_NAVIGATE:
+            move_to(event.target or DEFAULT_PAGE)
+        elif event.kind == case_register.EVENT_UPDATE:
+            st.toast("수정 저장 서비스는 아직 연결되지 않았습니다.")
 
 
 def main():
