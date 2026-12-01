@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from google.api_core.exceptions import ServiceUnavailable
 
-from src.exception import StorageError, ValidationError
+from src.exception import StorageError, ValidationError,PermissionDeniedError
 from src.repositories import case as case_repository
 from src.services import case as case_service
 
@@ -92,7 +92,7 @@ class SearchCasesRepositoryTest(unittest.TestCase):
 
 def fake_require_case_read(uid):
     if uid != "uid-ok":
-        raise PermissionError("권한 없음")
+        raise PermissionDeniedError("권한 없음")
     return {"role": "REVIEWER"}
 
 
@@ -163,7 +163,7 @@ class SearchCaseListServiceTest(unittest.TestCase):
         self.search_cases.assert_not_called()
 
     def test_unauthorized_user_gets_no_data(self):
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(PermissionDeniedError):
             case_service.search_case_list("uid-unknown")
 
         self.search_cases.assert_not_called()

@@ -54,7 +54,7 @@ def upload_original_image(
 ) -> FileInfo:
     """원본 영상을 저장소에 저장하고 files 문서를 등록한다.
 
-    권한 없음: PermissionError (access_policy)
+    권한 없음: PermissionDeniedError (access_policy)
     케이스 없음: NotFoundError
     형식·크기·손상 오류: ValidationError
     저장 실패: StorageError (메타데이터 저장 실패 시 저장한 파일을 정리)
@@ -119,7 +119,7 @@ def list_images(
     """케이스의 영상 목록을 조회한다.
 
     kind: None(전체), ORIGINAL(원본), RESULT(처리 결과)
-    권한 없음: PermissionError (access_policy)
+    권한 없음: PermissionDeniedError (access_policy)
     케이스 없음: NotFoundError
     """
     case = _require_case_read(uid, case_id)
@@ -131,7 +131,7 @@ def get_image(uid: str, file_id: str) -> FileInfo:
 
     영상이 속한 케이스의 접근 권한을 검사한다.
     영상 없음: NotFoundError
-    권한 없음: PermissionError (access_policy)
+    권한 없음: PermissionDeniedError (access_policy)
     """
     file_info = images.get_file_info(file_id)
     if file_info is None:
@@ -147,7 +147,7 @@ def download_image(uid: str, file_id: str) -> tuple[FileInfo, bytes]:
 
     영상이 속한 케이스의 접근 권한을 검사한 뒤에만 저장소를 읽는다.
     영상 없음 / 저장소에 파일 없음: NotFoundError
-    권한 없음: PermissionError (access_policy)
+    권한 없음: PermissionDeniedError (access_policy)
     읽기 실패: StorageError
     """
     file_info = get_image(uid, file_id)

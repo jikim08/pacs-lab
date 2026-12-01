@@ -9,10 +9,10 @@ def require_case_registration(user_id: str) -> None:
     user = get_user(user_id)
 
     if user is None:
-        raise PermissionError("등록된 사용자 정보가 없습니다.")
+        raise PermissionDeniedError("등록된 사용자 정보가 없습니다.")
 
     if user.get("role") != "REGISTRAR":
-        raise PermissionError("등록 담당자만 케이스를 등록할 수 있습니다.")
+        raise PermissionDeniedError("등록 담당자만 케이스를 등록할 수 있습니다.")
 
 
 # 케이스 조회 권한 검사
@@ -20,12 +20,12 @@ def require_case_registration(user_id: str) -> None:
 # 역할별 조회 허용(D-01)이나 과/담당 범위로 바뀌면 이 함수에서 확장
 def require_case_read(uid: str) -> dict:
     if not uid or not uid.strip():
-        raise PermissionError("로그인이 필요합니다.")
+        raise PermissionDeniedError("로그인이 필요합니다.")
 
     user = get_user(uid.strip())
 
     if user is None:
-        raise PermissionError("등록된 사용자 정보가 없습니다.")
+        raise PermissionDeniedError("등록된 사용자 정보가 없습니다.")
 
     return user
 
@@ -52,10 +52,8 @@ def get_current_user(id_token: str) -> dict:
 
 def _require_valid_user(uid: str) -> dict:
     """등록된 사용자이며 앱에서 허용하는 역할인지 검사한다."""
-    try:
-        user = require_case_read(uid)
-    except PermissionError as error:
-        raise PermissionDeniedError(str(error)) from error
+    user = require_case_read(uid)
+
 
     if user.get("role") not in {"REGISTRAR", "REVIEWER", "ADMIN"}:
         raise PermissionDeniedError("사용자 역할 설정을 확인하세요.")
