@@ -24,7 +24,9 @@ class ResultStorageTest(unittest.TestCase):
         self.policy = self.enterContext(patch.object(processing, "access_policy"))
         case_repo = self.enterContext(patch.object(processing, "cases"))
         case_repo.get_case.return_value = self.case
-        case_repo.get_case_assignment.return_value = {"user_id": "reviewer"}
+        self.assignment = {"case_id": "C01", "user_id": "reviewer"}
+        self.review_repo = self.enterContext(patch.object(processing, "reviews"))
+        self.review_repo.get_case_assignment.return_value = self.assignment
         image_repo = self.enterContext(patch.object(processing, "images"))
         image_repo.get_file_info.return_value = self.original
         image_repo.list_case_files.side_effect = lambda case_id, kind: list(self.metadata.values())
@@ -102,6 +104,12 @@ class ResultStorageTest(unittest.TestCase):
                 self.save_preview(preview)
         self.storage.save_file.assert_not_called()
         self.history.save_processing_result_with_file.assert_not_called()
+
+    def test_permission_uses_assignment_from_review_repository(self):
+        processing.create_processing_preview("reviewer", "C01", "F01", "Median", {"kernel_size": 3})
+
+        self.review_repo.get_case_assignment.assert_called_with("C01")
+        self.assertIs(self.policy.require_case_processing.call_args.args[2], self.assignment)
 
 
 class ResultRecordBatchTest(unittest.TestCase):

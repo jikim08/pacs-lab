@@ -14,6 +14,7 @@ from src.processing.algorithm import apply_canny, apply_clahe, apply_median
 from src.processing.image_io import decode_image, encode_png
 from src.processing.roi import analyze_roi
 from src.repositories import case as cases, file_storage, image as images, processing as records
+from src.repositories import review as reviews
 from src.services import access_policy
 
 
@@ -56,7 +57,7 @@ def _get_case(case_id: str) -> Case:
 
 def _require_processing(uid: str, case_id: str) -> None:
     case = _get_case(case_id)
-    access_policy.require_case_processing(uid, case, cases.get_case_assignment(case_id))
+    access_policy.require_case_processing(uid, case, reviews.get_case_assignment(case_id))
     if case["status"] != "검토 중":
         raise ConflictError("검토 중인 검사에서만 영상처리를 할 수 있어요.")
 
@@ -165,7 +166,7 @@ def save_processing_preview(
 
 def _require_read(uid: str, case_id: str) -> None:
     case = _get_case(case_id)
-    access_policy.require_case_access(uid, case, cases.get_case_assignment(case_id))
+    access_policy.require_case_access(uid, case, reviews.get_case_assignment(case_id))
 
 
 def list_image_processing_history(uid: str, case_id: str, input_file_id: str) -> list[ProcessingResult]:
