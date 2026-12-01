@@ -37,11 +37,11 @@ def get_current_user(id_token: str) -> dict:
     profile = get_user(identity["uid"])
 
     if profile is None:
-        raise PermissionDeniedError("등록된 사용자 정보가 없습니다.")
+        raise PermissionError("등록된 사용자 정보가 없습니다.")
 
     # 3. 앱에서 허용하는 역할인지 확인
     if profile.get("role") not in {"REGISTRAR", "REVIEWER", "ADMIN"}:
-        raise PermissionDeniedError("사용자 역할 설정을 확인하세요.")
+        raise PermissionError("사용자 역할 설정을 확인하세요.")
 
     return {
         "uid": identity["uid"],
