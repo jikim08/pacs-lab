@@ -134,6 +134,49 @@ def _load_model():
 
     return torch, model, device, lung_index
 
+def _predict_lung_probability(image: np.ndarray) -> np.ndarray:
+    """Infer a whole-image lung probability map on the model's 512 x 512 grid."""
+    with _model_lock:
+        torch, model, device, lung_index = _load_model()
+        try:
+            # XRV expects [-1024, 1024], then repeats the channel and performs
+            # CXAS ImageNet normalization inside the official wrapper.
+            resized = cv2.resize(
+                image,
+                (INPUT_SIZE, INPUT_SIZE),
+                interpolation=cv2.INTER_LINEAR,
+            )
+            normalized = resized.astype(np.float32) / 255.0 * 2048.0 - 1024.0
+            tensor = (
+                torch.from_numpy(normalized)
+                .unsqueeze(0)
+                .unsqueeze(0)
+                .to(device)
+            )
+
+            with torch.inference_mode():
+                logits = model(tensor)
+
+                if tuple(logits.shape) != (
+                    1, len(model.targets), INPUT_SIZE, INPUT_SIZE,
+                ):
+                    raise AppError("CXAS 모델 출력 형식이 올바르지 않습니다.")
+
+                probability = (
+                    logits[0, lung_index].sigmoid().float().cpu().numpy()
+                )
+
+        except AppError:
+            raise
+        except Exception as error:
+            _logger.exception("CXAS inference failed")
+            raise AppError(
+                "폐 분할 추론에 실패했습니다. 실행 장치와 메모리를 확인해 주세요."
+            ) from error
+
+    return probability
+
+
 if __name__ == "__main__":
     import argparse
 
