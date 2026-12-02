@@ -87,7 +87,7 @@ def create_processing_preview(
         "processing_result_id": uuid4().hex,
         "case_id": case_id,
         "processing_type_id": algorithm,
-        "algorithm_version": "1",
+        "algorithm_version": (CXAS_ALGORITHM_VERSION if algorithm == "Segmentation" else "1"),
         "parameters": settings,
         "performed_by": uid,
         "input_file_id": input_file_id,
