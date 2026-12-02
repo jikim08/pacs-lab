@@ -16,12 +16,15 @@ from src.processing.roi import analyze_roi
 from src.repositories import case as cases, file_storage, image as images, processing as records
 from src.repositories import review as reviews
 from src.services import access_policy
+from src.processing.segmentation import ALGORITHM_VERSION as CXAS_ALGORITHM_VERSION
+from src.processing.segmentation import apply_segmentation
 
 
 _ALGORITHMS = {
     "CLAHE": (apply_clahe, {"clip_limit", "tile_grid_size"}),
     "Median": (apply_median, {"kernel_size"}),
     "Canny": (apply_canny, {"low_threshold", "high_threshold"}),
+    "Segmentation": (apply_segmentation, {"threshold", "output"}),
 }
 
 
@@ -84,7 +87,7 @@ def create_processing_preview(
         "processing_result_id": uuid4().hex,
         "case_id": case_id,
         "processing_type_id": algorithm,
-        "algorithm_version": "1",
+        "algorithm_version": (CXAS_ALGORITHM_VERSION if algorithm == "Segmentation" else "1"),
         "parameters": settings,
         "performed_by": uid,
         "input_file_id": input_file_id,
