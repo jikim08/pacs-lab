@@ -93,7 +93,16 @@ def _render_processing(
     save_result: SaveViewerResult | None,
 ) -> None:
     st.caption("처리 범위 · 원본 영상 전체")
-    algorithm = st.selectbox("알고리즘", ("CLAHE", "Median", "Canny"), key=f"{key}-algorithm")
+    algorithm = st.selectbox(
+        "알고리즘",
+        ("CLAHE", "Median", "Canny", "Segmentation"),
+        format_func=lambda value: (
+            "Segmentation · AI 폐 분할"
+            if value == "Segmentation"
+            else value
+        ),
+        key=f"{key}-algorithm",
+    )
     first, second = st.columns(2, gap="small")
     parameters: ProcessingParameters
     if algorithm == "CLAHE":
@@ -111,13 +120,46 @@ def _render_processing(
         parameters = {"kernel_size": first.selectbox(
             "필터 크기", tuple(range(3, 16, 2)), index=1, key=f"{key}-median-kernel",
         )}
-    else:
+    elif algorithm == "Canny":
         parameters = {
             "low_threshold": first.number_input(
-                "하한 임계값", min_value=0, max_value=254, value=10, key=f"{key}-canny-low",
+                "하한 임계값",
+                min_value=0,
+                max_value=254,
+                value=10,
+                key=f"{key}-canny-low",
             ),
             "high_threshold": second.number_input(
-                "상한 임계값", min_value=1, max_value=255, value=30, key=f"{key}-canny-high",
+                "상한 임계값",
+                min_value=1,
+                max_value=255,
+                value=30,
+                key=f"{key}-canny-high",
+            ),
+        }
+    else:
+        st.caption("CXAS U-Net / ResNet-50 · 흉부 정면 X선의 폐 영역을 추정합니다.")
+        st.caption(
+            "CT·MRI 단면 영상용 모델이 아닙니다. "
+            "첫 실행 시 모델 다운로드에 시간이 걸릴 수 있습니다."
+        )
+
+        parameters = {
+            "threshold": first.slider(
+                "분할 임계값",
+                min_value=0.05,
+                max_value=0.95,
+                value=0.5,
+                step=0.05,
+                key=f"{key}-segmentation-threshold",
+            ),
+            "output": second.selectbox(
+                "결과 표시",
+                ("masked", "mask"),
+                format_func=lambda value: (
+                    "폐 영역 영상" if value == "masked" else "이진 마스크"
+                ),
+                key=f"{key}-segmentation-output",
             ),
         }
     pending = state.result is not None and state.result.result_id is None

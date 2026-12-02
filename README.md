@@ -134,6 +134,50 @@ Pillow
 
 버전은 공통 환경에서 실행을 확인한 뒤 확인된 버전으로 고정한다. OpenCV는 서버용 `opencv-python-headless`를 사용한다.
 
+### AI 폐 분할 (CXAS)
+
+영상 뷰어의 **영상처리 → Segmentation · AI 폐 분할**에서
+CXAS U-Net / ResNet-50 사전학습 모델을 사용한다.
+TorchXRayVision 1.5.7의 공식 모델 래퍼와 가중치를 사용하며,
+159개 해부학적 출력 중 `lung` 채널을 추출한다.
+
+활성화한 가상환경에서 의존성을 설치한다.
+
+```bash
+python -m pip install -r requirements.txt
+```
+
+- 흉부 정면 X선 영상에서 실행한다.
+- **폐 영역 영상**: 폐 밖을 검게 처리하고 폐 안의 원본 픽셀을 유지한다.
+- **이진 마스크**: 폐를 흰색, 나머지를 검은색으로 표시한다.
+- 임계값 기본값은 `0.5`이다. 낮추면 포함 영역이 늘고 높이면 줄어든다.
+- 모델 입력은 512 × 512로 조정하고, 결과는 원본 크기로 복원한다.
+- **영상처리 실행**은 미리보기를 생성한다.
+- **처리 결과 저장**을 누르면 결과 PNG와 모델 버전·설정을 기록한다.
+- 최초 실행 시 약 294 MB 가중치를 다운로드하고 SHA-256을 검증한다.
+- 추론은 앱 실행 장치에서 수행한다.
+
+가중치를 미리 준비하려면 다음 명령을 실행한다.
+
+```bash
+python -m src.processing.segmentation --download
+```
+
+기본 가중치 경로는 `data/models/cxas/`이며 Git에서 제외한다.
+
+환경변수:
+- `CXAS_CACHE_DIR`: 모델 가중치 저장 경로
+- `CXAS_DEVICE`: `cpu`, `cuda`, `mps`, `auto`
+- 기본 장치는 `cpu`이며, `auto`는 CUDA가 없으면 CPU를 사용한다.
+
+모델 출처:
+- [CXAS 프로젝트](https://github.com/ConstantinSeibold/ChestXRayAnatomySegmentation)
+- [TorchXRayVision 모델 문서](https://mlmed.org/torchxrayvision/models.html)
+- [모델 래퍼](https://github.com/mlmed/torchxrayvision/blob/main/torchxrayvision/baseline_models/chestx_anatomy/__init__.py)
+
+사용한 래퍼는 CXAS 모델과 가중치의 라이선스를
+Creative Commons Attribution-NonCommercial-ShareAlike로 표기한다.
+
 ### 환경변수
 
 ```dotenv
