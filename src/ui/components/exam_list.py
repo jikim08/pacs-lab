@@ -30,6 +30,9 @@ STATUS_REVIEWING = "검토 중"  # 검토 시작 ~ 검토 완료 전
 STATUS_DONE = "검토 완료"
 STATUS_OPTIONS = (STATUS_UNASSIGNED, STATUS_ASSIGNED, STATUS_REVIEWING, STATUS_DONE)
 
+# 검사 장비 선택지 (DB cases.exam_type 값). 검사 등록 화면의 선택칸과 검사 목록의 장비 필터가 함께 쓴다.
+MODALITY_OPTIONS = ("CT", "MR", "CR", "US")
+
 ALL = "전체"  # 검색 조건: 전체
 DEFAULT_RANGE_DAYS = 7  # 등록일 검색 기본값: 오늘을 포함한 최근 7일
 EXAM_CACHE_SECONDS = 30  # 이 시간(초) 안에는 목록을 다시 불러오지 않는다
@@ -54,7 +57,6 @@ class ExamRecord:
     patient_age: int | None
     modality: str  # 검사 장비 (exam_type): CT, MR, CR, US ...
     exam_name: str  # 검사명 (exam_info)
-    exam_at: datetime | None  # 검사 시각 (상세 패널에만 표시)
     registered_at: datetime  # 등록 시각 (목록 시간 표시·정렬·기간 검색 기준)
     status: str  # STATUS_OPTIONS 중 하나
     department: str  # 진료과 이름 (없으면 "")
@@ -125,7 +127,6 @@ def _exam_from_case(case: Mapping[str, object], assignee_uid: str | None) -> Exa
         patient_age=_age(patient.get("birth_date")),
         modality=clean(case.get("exam_type")),
         exam_name=clean(case.get("exam_info")),
-        exam_at=_to_datetime(case.get("exam_at")),
         registered_at=registered_at,
         status=status,
         department=clean(department.get("name")),

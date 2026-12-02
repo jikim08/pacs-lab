@@ -18,6 +18,9 @@ _FILES_COLLECTION = "files"
 # file_storage.py와 같은 ID 규칙 (file_id가 저장 경로에도 쓰이므로)
 _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
+# SHA-256 지문: 소문자 16진수 64자리
+_SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+
 
 def _validate_id(value: str, name: str) -> None:
     """ID가 허용된 문자로만 구성되었는지 확인한다."""
@@ -79,6 +82,39 @@ def list_case_files(
         raise StorageError("파일 목록을 조회하지 못했습니다.") from error
 
     return sorted(files, key=lambda file: (file["created_at"], file["file_id"]))
+
+def find_original_by_sha256(sha256: str) -> FileInfo | None:
+    """같은 내용(SHA-256)으로 이미 등록된 원본 영상을 찾는다. 없으면 None.
+
+    원본(ORIGINAL)만 sha256을 저장하므로 결과 파일은 나오지 않는다.
+    사용처: services/image.py 원본 업로드 전 중복 확인
+    """
+    if not isinstance(sha256, str) or _SHA256_PATTERN.fullmatch(sha256) is None:
+        raise ValidationError("파일 지문(SHA-256) 형식이 올바르지 않습니다.")
+
+    try:
+        query = get_db().collection(_FILES_COLLECTION).where(
+            filter=FieldFilter("sha256", "==", sha256)
+        ).limit(1)
+        documents = list(query.stream())
+    except (GoogleAPICallError, RetryError) as error:
+        raise StorageError("등록된 영상을 확인하지 못했습니다.") from error
+
+    return _to_file_info(documents[0]) if documents else None
+
+
+def delete_file_info(file_id: str) -> None:
+    """파일 정보 문서를 지운다 (없으면 아무것도 하지 않음). 저장소의 실제 파일은 따로 지운다(file_storage.delete_file).
+
+    사용처: services/image.py remove_original_image (검사 수정에서 영상 빼기)
+    """
+    _validate_id(file_id, "file_id")
+
+    try:
+        get_db().collection(_FILES_COLLECTION).document(file_id).delete()
+    except (GoogleAPICallError, RetryError) as error:
+        raise StorageError("파일 정보를 삭제하지 못했습니다.") from error
+
 
 def save_file_info(file_info: FileInfo) -> None:
     """지정된 file_id로 파일 정보를 신규 저장한다.

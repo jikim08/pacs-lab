@@ -23,6 +23,7 @@ import streamlit as st
 from src.ui.components import exam_list
 from src.ui.components.exam_list import (
     ALL,
+    MODALITY_OPTIONS,
     MSG_LOAD_FAILED,
     STATUS_ASSIGNED,
     STATUS_DONE,
@@ -64,8 +65,6 @@ from src.ui.components.widgets import today as _today
 # 수정할 수 있는 상태 (미배정만)
 EDITABLE_STATUSES = frozenset({STATUS_UNASSIGNED})
 
-MODALITY_OPTIONS = ("CT", "MR", "CR", "US")  # 검사 장비 선택지
-
 # ── 화면 이동 이벤트 (ExamListEvent.kind) ─────────────────────────────────────
 
 EVENT_OPEN_VIEWER = "open_viewer"  # 영상 뷰어 버튼 (case_id 포함)
@@ -75,7 +74,14 @@ EVENT_EDIT = "edit"  # 수정 확인창의 수정 버튼 (case_id 포함)
 
 MSG_NO_RESULT = "조건에 맞는 검사가 없습니다. 검색 조건을 변경해 보세요."
 MSG_NO_SELECTION = "목록에서 검사를 선택하면 상세 정보가 표시됩니다."
-MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."
+MSG_EDIT_NOT_ALLOWED = "본인이 등록한 미배정 검사만 수정할 수 있습니다."  # 다른 사람이 등록한 검사 (버튼은 숨김)
+# 본인이 등록한 검사지만 미배정이 아닐 때 (수정 버튼은 꺼진 채로 보이고, 이 안내가 뜸)
+MSG_EDIT_BLOCKED_BY_STATUS = {
+    STATUS_ASSIGNED: "검토 담당자가 배정되어 지금은 수정할 수 없습니다.",
+    STATUS_REVIEWING: "검토가 진행 중이라 지금은 수정할 수 없습니다.",
+    STATUS_DONE: "검토가 끝난 검사는 수정할 수 없습니다.",
+}
+MSG_EDIT_NOT_NOW = "지금은 수정할 수 없습니다."  # 위에 없는 상태
 MSG_INVALID_DATES = "등록일 시작일이 종료일보다 늦을 수 없습니다."  # 안전장치 (달력이 기간을 정렬함)
 MSG_NO_MINE = "배정된 검사가 없습니다."
 _ALL_DATES = "all"  # 등록일 칸에 전체 기간을 적용했을 때의 값
@@ -140,9 +146,23 @@ def is_reviewer(user: CurrentUser) -> bool:
     return user.role == ROLE_REVIEWER
 
 
+def is_own_exam(user: CurrentUser, exam: ExamRecord) -> bool:
+    """등록 담당자 본인이 등록한 검사인지 (수정 버튼은 이때만 보인다)."""
+    return is_registrar(user) and exam.created_by == user.uid
+
+
+def edit_block_reason(user: CurrentUser, exam: ExamRecord) -> str | None:
+    """수정할 수 없는 이유 (수정할 수 있으면 None). 본인 검사면 상태별 안내, 아니면 MSG_EDIT_NOT_ALLOWED."""
+    if not is_own_exam(user, exam):
+        return MSG_EDIT_NOT_ALLOWED
+    if exam.status in EDITABLE_STATUSES:
+        return None
+    return MSG_EDIT_BLOCKED_BY_STATUS.get(exam.status, MSG_EDIT_NOT_NOW)
+
+
 def can_edit(user: CurrentUser, exam: ExamRecord) -> bool:
     """등록 담당자 + 본인이 등록 + 미배정일 때만 수정 가능."""
-    return is_registrar(user) and exam.created_by == user.uid and exam.status in EDITABLE_STATUSES
+    return edit_block_reason(user, exam) is None
 
 
 # ── 아이콘 (이 화면 전용, 공통 아이콘은 components.widgets) ───────────────────
@@ -211,7 +231,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 /* 절대 좌표 글자 칸: 내용 너비, 한 줄 */
 [class*="st-key-pacs_list_stat_label_"], [class*="st-key-pacs_list_stat_value_"], [class*="st-key-pacs_list_stat_note_"],
 [class*="st-key-pacs_list_th_"], [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"],
-[class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_cmod_"], [class*="st-key-pacs_list_cexam_"],
+[class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_ccid_"], [class*="st-key-pacs_list_cmod_"], [class*="st-key-pacs_list_cexam_"],
 [class*="st-key-pacs_list_ctime_"], [class*="st-key-pacs_list_cbadge_"],
 .st-key-pacs_list_dtitle, .st-key-pacs_list_dname, [class*="st-key-pacs_list_dbadge_"], .st-key-pacs_list_dmeta,
 [class*="st-key-pacs_list_dlabel_"], [class*="st-key-pacs_list_dvalue_"], .st-key-pacs_list_dempty {
@@ -219,9 +239,10 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 }
 /* 넘치면 말줄임(…)으로 자르는 글자 칸 */
 [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"], [class*="st-key-pacs_list_cexam_"],
-.st-key-pacs_list_dname, [class*="st-key-pacs_list_dvalue_"] { overflow:hidden; }
+[class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_ccid_"], .st-key-pacs_list_dname,
+[class*="st-key-pacs_list_dvalue_"] { overflow:hidden; }
 :is([class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"], [class*="st-key-pacs_list_cexam_"],
-    .st-key-pacs_list_dname, [class*="st-key-pacs_list_dvalue_"])
+    [class*="st-key-pacs_list_cpid_"], [class*="st-key-pacs_list_ccid_"], .st-key-pacs_list_dname, [class*="st-key-pacs_list_dvalue_"])
   :is([data-testid="stElementContainer"], [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], p) {
   width:100% !important; max-width:100%; overflow:hidden; text-overflow:ellipsis;
 }
@@ -550,12 +571,16 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
 [class*="st-key-pacs_list_th_"] {
   top:calc(11 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#6d6d6d;
 }
-.st-key-pacs_list_th_name { left:calc(27 * var(--u)); }
-.st-key-pacs_list_th_pid { left:calc(141 * var(--u)); }
-.st-key-pacs_list_th_mod { left:calc(259 * var(--u)); }
-.st-key-pacs_list_th_exam { left:calc(322 * var(--u)); }
-.st-key-pacs_list_th_time { right:calc(212 * var(--u)); }
-.st-key-pacs_list_th_status { right:calc(78 * var(--u)); }
+/* 칸 위치: 머리줄과 내용 칸이 같은 규칙을 쓴다 (화면 비율이 달라도 위아래가 맞도록).
+   환자명만 왼쪽 고정, 나머지는 표 너비의 % (Figma 1440 화면의 위치를 비율로 바꾼 값: 표 너비 832 기준) */
+.st-key-pacs_list_th_name, [class*="st-key-pacs_list_cname_"], [class*="st-key-pacs_list_cmeta_"] { left:calc(28 * var(--u)); }
+.st-key-pacs_list_th_pid, [class*="st-key-pacs_list_cpid_"] { left:16.5%; }
+.st-key-pacs_list_th_cid, [class*="st-key-pacs_list_ccid_"] { left:28%; }
+.st-key-pacs_list_th_exam, [class*="st-key-pacs_list_cexam_"] { left:43%; }
+/* 장비·등록 시간·상태: 칸 가운데 기준으로 가운데 정렬 */
+.st-key-pacs_list_th_mod, [class*="st-key-pacs_list_cmod_"] { left:38%; transform:translateX(-50%); text-align:center; }
+.st-key-pacs_list_th_time, [class*="st-key-pacs_list_ctime_"] { left:69.5%; transform:translateX(-50%); text-align:center; }
+.st-key-pacs_list_th_status, [class*="st-key-pacs_list_cbadge_"] { left:89.5%; transform:translateX(-50%); text-align:center; }
 .st-key-pacs_list_rows {
   flex:0 0 auto !important; min-height:0 !important; display:block !important;
   height:calc(479 * var(--u)) !important; max-height:none !important; overflow-y:auto !important; overflow-x:hidden;
@@ -571,31 +596,36 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   content:''; position:absolute; left:0; top:0; width:3px; height:100%; background:#292929; z-index:1;
 }
 [class*="st-key-pacs_list_cname_"] {
-  left:calc(28 * var(--u)); top:calc(6 * var(--u)); max-width:calc(108 * var(--u));
+  top:calc(6 * var(--u)); max-width:calc(108 * var(--u));
   font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#292929;
 }
 [class*="st-key-pacs_list_cmeta_"] {
-  left:calc(28 * var(--u)); top:calc(25 * var(--u)); max-width:calc(108 * var(--u));
+  top:calc(25 * var(--u)); max-width:calc(108 * var(--u));
   font-size:calc(9 * var(--u)); line-height:calc(14 * var(--u)); color:#7a7a7a;
 }
 [class*="st-key-pacs_list_cpid_"] {
-  left:calc(143 * var(--u)); top:calc(15 * var(--u)); font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#656565;
+  top:calc(15 * var(--u)); max-width:calc(11.5% - 8 * var(--u));   /* 케이스 ID 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#656565;
+}
+[class*="st-key-pacs_list_ccid_"] {
+  top:calc(15 * var(--u)); max-width:calc(10% - 22 * var(--u));   /* 장비 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#444; font-variant-numeric:tabular-nums;
 }
 [class*="st-key-pacs_list_cmod_"] {
-  left:calc(258 * var(--u)); top:calc(14 * var(--u)); width:calc(32 * var(--u)) !important; height:calc(21 * var(--u));
+  top:calc(14 * var(--u)); width:calc(32 * var(--u)) !important; height:calc(21 * var(--u));
   display:flex !important; align-items:center; justify-content:center;
   border:1px solid #d9d9d9; border-radius:calc(3 * var(--u)); background:#f4f4f4; text-align:center;
   font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); font-weight:500; color:#555;
 }
 [class*="st-key-pacs_list_cexam_"] {
-  left:calc(324 * var(--u)); right:calc(306 * var(--u)); top:calc(15 * var(--u));
+  right:calc(30.5% + 40 * var(--u)); top:calc(15 * var(--u));   /* 등록 시간 칸 앞에서 끝남 (넘치면 …) */
   font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
 }
 [class*="st-key-pacs_list_ctime_"] {
-  right:calc(228 * var(--u)); top:calc(15 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u));
-  color:#666; font-variant-numeric:tabular-nums; text-align:right;
+  top:calc(15 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u));
+  color:#666; font-variant-numeric:tabular-nums;
 }
-[class*="st-key-pacs_list_cbadge_"] { right:calc(47 * var(--u)); top:calc(12 * var(--u)); }
+[class*="st-key-pacs_list_cbadge_"] { top:calc(12 * var(--u)); }
 /* 줄 전체를 덮는 투명 선택 버튼 */
 :is([class*="st-key-pacs_list_row_"], [class*="st-key-pacs_list_selrow_"]) [data-testid="stElementContainer"]:has([data-testid="stButton"]) {
   position:absolute !important; inset:0; z-index:2; width:100% !important; height:100% !important;
@@ -661,7 +691,7 @@ html, body, .stApp, .stMain { background:#f6f6f6 !important; }
   left:calc(98 * var(--u)); max-width:calc(205 * var(--u)); white-space:pre;
   font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
 }
-.st-key-pacs_list_dvalue_0 { font-weight:500; }
+.st-key-pacs_list_dvalue_1 { font-weight:500; }  /* 검사명 강조 */
 .st-key-pacs_list_dlabel_0, .st-key-pacs_list_dvalue_0 { top:calc(150 * var(--u)); }
 .st-key-pacs_list_dlabel_1, .st-key-pacs_list_dvalue_1 { top:calc(178 * var(--u)); }
 .st-key-pacs_list_dlabel_2, .st-key-pacs_list_dvalue_2 { top:calc(206 * var(--u)); }
@@ -1012,6 +1042,7 @@ def _render_row(index: int, exam: ExamRecord, selected: bool) -> None:
         _text(f"pacs_list_cname_{index}", exam.patient_name)
         _text(f"pacs_list_cmeta_{index}", _patient_meta(exam))
         _text(f"pacs_list_cpid_{index}", exam.patient_id)
+        _text(f"pacs_list_ccid_{index}", exam.case_id)
         _text(f"pacs_list_cmod_{index}", exam.modality, align="center")
         _text(f"pacs_list_cexam_{index}", exam.exam_name)
         _text(f"pacs_list_ctime_{index}", time_text, align="right")
@@ -1040,7 +1071,7 @@ def _render_table(
                         )
         with st.container(key="pacs_list_thead"):
             for name, label in (
-                ("name", "환자명"), ("pid", "환자 ID"), ("mod", "장비"),
+                ("name", "환자명"), ("pid", "환자 ID"), ("cid", "케이스 ID"), ("mod", "장비"),
                 ("exam", "검사명"), ("time", "등록 시간 ↓"), ("status", "상태"),
             ):
                 _text(f"pacs_list_th_{name}", label)
@@ -1061,11 +1092,11 @@ def _render_detail(user: CurrentUser, exam: ExamRecord | None) -> None:
             _text("pacs_list_dempty", MSG_NO_SELECTION, align="center")
             return
 
-        exam_time = exam.exam_at.astimezone(KST).strftime("%Y.%m.%d  %H:%M") if exam.exam_at else "-"
+        # 순서: 케이스 ID → 검사명(굵게) → 등록 시간 → 진료과 (진료과는 아직 연결하지 않아 "-")
         fields = [
-            ("검사명", exam.exam_name),
-            ("검사일시", exam_time),
             ("케이스 ID", exam.case_id),
+            ("검사명", exam.exam_name),
+            ("등록 시간", exam.registered_at.astimezone(KST).strftime("%Y.%m.%d  %H:%M")),
             ("진료과", exam.department),
         ]
         _text("pacs_list_dname", exam.patient_name)
@@ -1075,16 +1106,16 @@ def _render_detail(user: CurrentUser, exam: ExamRecord | None) -> None:
             _text(f"pacs_list_dlabel_{index}", label)
             _text(f"pacs_list_dvalue_{index}", value or "-")
 
-        # 수정 버튼: 등록 담당자에게만, 누를 수 있는지는 can_edit
-        if is_registrar(user):
-            allowed = can_edit(user, exam)
+        # 수정 버튼: 본인이 등록한 검사에만 보인다. 미배정이면 켜지고, 아니면 꺼진 채 상태별 이유를 보여 준다
+        if is_own_exam(user, exam):
+            reason = edit_block_reason(user, exam)
             with st.container(key="pacs_list_edit"):
                 st.button(
                     "수정",
                     key="pacs_list_edit_button",
                     width="stretch",
-                    disabled=not allowed,
-                    help=None if allowed else MSG_EDIT_NOT_ALLOWED,
+                    disabled=reason is not None,
+                    help=reason,
                     on_click=_ask_confirm,
                     args=("edit", exam.case_id),
                 )

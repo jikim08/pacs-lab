@@ -1,19 +1,32 @@
-'''케이스를 DB에 저장 및 조회'''
+'''케이스를 DB에 저장·수정 및 조회'''
+from collections.abc import Callable
 from datetime import datetime
 
 from google.api_core.exceptions import GoogleAPICallError, RetryError
 from google.cloud import firestore
 from google.cloud.firestore_v1 import FieldFilter
 
-from src.exception import StorageError
+from src.exception import NotFoundError, StorageError
 from src.firebase_client import get_db
 
 
-# DB에 케이스 데이터 저장
+# 케이스 ID 순번: counters/cases 문서의 next 값 (첫 등록 때 자동 생성, 1부터)
+_COUNTER_COLLECTION = "counters"
+_CASE_COUNTER_ID = "cases"
+_CASE_ID_PREFIX = "C-"
+
+
+def format_case_id(number: int) -> str:
+    """순번 → 케이스 ID (예: 1 → C-0001, 10000 → C-10000)."""
+    return f"{_CASE_ID_PREFIX}{number:04d}"
+
+
+# DB에 케이스 데이터 저장. 케이스 ID는 등록 순서대로 C-0001, C-0002 ...
+# 번호 읽기·케이스 생성·번호 올리기를 한 트랜잭션으로 해서 동시에 등록해도 번호가 겹치지 않는다.
+# 그 번호의 케이스가 이미 있으면(번호표를 지운 경우 등) 다음 번호로 넘어가 덮어쓰지 않는다.
 def save_case(case_data:dict) -> str:
     db = get_db()
-
-    case_ref = db.collection("cases").document()
+    counter_ref = db.collection(_COUNTER_COLLECTION).document(_CASE_COUNTER_ID)
 
     # 데이터에 생성 및 수정 시각 추가
     data = {
@@ -22,9 +35,25 @@ def save_case(case_data:dict) -> str:
         "updated_at" : firestore.SERVER_TIMESTAMP
     }
 
-    case_ref.set(data)
+    @firestore.transactional
+    def create_with_next_id(transaction) -> str:
+        counter = counter_ref.get(transaction=transaction)
+        number = (counter.to_dict() or {}).get("next", 1) if counter.exists else 1
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            number = 1  # 번호표 값이 잘못되었으면 1부터 빈 번호를 찾는다
+        while True:
+            case_ref = db.collection("cases").document(format_case_id(number))
+            if not case_ref.get(transaction=transaction).exists:
+                break
+            number += 1
+        transaction.create(case_ref, data)
+        transaction.set(counter_ref, {"next": number + 1})
+        return case_ref.id
 
-    return case_ref.id
+    try:
+        return create_with_next_id(db.transaction())
+    except (GoogleAPICallError, RetryError) as error:
+        raise StorageError("케이스를 저장하지 못했습니다.") from error
 
 
 # DB에서 케이스 목록 조회 (등록 시각 최신순)
@@ -38,6 +67,31 @@ def list_cases(limit: int = 50) -> list[dict]:
     )
 
     return [{"case_id": doc.id, **doc.to_dict()} for doc in query.stream()]
+
+
+# 케이스 일부 필드 수정 (updated_at은 서버 시각). 없는 케이스는 NotFoundError
+# check(case)를 주면 같은 트랜잭션 안에서 최신 케이스로 먼저 확인한다 (예: 미배정인지).
+# 확인과 저장 사이에 배정되는 경우를 막기 위함: 배정(review 저장소)도 트랜잭션이라 겹치면 Firestore가 다시 실행하고,
+# 다시 실행할 때 check가 바뀐 상태를 보고 거절한다.
+# 사용처: services/case.py update_case (검사 수정)
+def update_case(case_id: str, fields: dict, check: Callable[[dict], None] | None = None) -> None:
+    db = get_db()
+    case_ref = db.collection("cases").document(case_id)
+    data = {**fields, "updated_at": firestore.SERVER_TIMESTAMP}
+
+    @firestore.transactional
+    def update_in_transaction(transaction) -> None:
+        document = case_ref.get(transaction=transaction)
+        if not document.exists:
+            raise NotFoundError("존재하지 않는 케이스입니다.")
+        if check is not None:
+            check({"case_id": document.id, **document.to_dict()})
+        transaction.update(case_ref, data)
+
+    try:
+        update_in_transaction(db.transaction())
+    except (GoogleAPICallError, RetryError) as error:
+        raise StorageError("케이스를 수정하지 못했습니다.") from error
 
 
 # DB에서 케이스 1건 조회, 없으면 None
