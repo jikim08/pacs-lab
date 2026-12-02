@@ -40,3 +40,11 @@ FILE_STORAGE_ROOT = (
     if _storage_root.is_absolute()
     else BASE_DIR / _storage_root
 ).resolve()
+
+# CXAS AI segmentation model cache and inference device.
+_cxas_cache = Path(os.getenv("CXAS_CACHE_DIR", "data/models/cxas"))
+CXAS_CACHE_DIR = (
+    _cxas_cache if _cxas_cache.is_absolute() else BASE_DIR / _cxas_cache
+).resolve()
+
+CXAS_DEVICE = os.getenv("CXAS_DEVICE", "cpu").strip().lower()
