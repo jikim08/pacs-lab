@@ -177,6 +177,53 @@ def _predict_lung_probability(image: np.ndarray) -> np.ndarray:
     return probability
 
 
+def apply_segmentation(
+    image: np.ndarray, *, threshold: float = 0.5, output: str = "masked",
+) -> np.ndarray:
+    """Return the masked radiograph or a 0/255 lung mask at the original size."""
+    validate_grayscale_image(image)
+
+    if (
+        isinstance(threshold, bool)
+        or not isinstance(threshold, Real)
+        or not np.isfinite(threshold)
+        or not 0 < threshold < 1
+    ):
+        raise ValidationError("폐 분할 임계값은 0보다 크고 1보다 작아야 합니다.")
+
+    if not isinstance(output, str) or output not in {"masked", "mask"}:
+        raise ValidationError(
+            "폐 분할 결과 형식은 masked 또는 mask여야 합니다."
+        )
+
+    probability = _predict_lung_probability(image)
+    if (
+        probability.shape != (INPUT_SIZE, INPUT_SIZE)
+        or not np.isfinite(probability).all()
+        or np.any((probability < 0) | (probability > 1))
+    ):
+        raise AppError("CXAS 폐 분할 확률값이 올바르지 않습니다.")
+
+    # Restore coordinates without cropping: keep masks aligned with original
+    # pixels, ROI coordinates and DICOM distance measurements.
+    rows, columns = image.shape
+    probability = cv2.resize(
+        probability,
+        (columns, rows),
+        interpolation=cv2.INTER_LINEAR,
+    )
+    mask = probability >= threshold
+
+    if not mask.any():
+        raise AppError(
+            "폐 영역을 찾지 못했습니다. 흉부 X선 영상과 분할 임계값을 확인해 주세요."
+        )
+
+    if output == "mask":
+        return mask.astype(np.uint8) * 255
+
+    return np.where(mask, image, 0).astype(np.uint8)
+
 if __name__ == "__main__":
     import argparse
 
