@@ -7,3 +7,6 @@ opencv-python-headless
 Pillow
 streamlit-cookies-controller
 pydicom>=3.0
+torch==2.9.1
+torchvision==0.24.1
+torchxrayvision==1.5.7
