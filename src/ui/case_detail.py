@@ -602,7 +602,11 @@ def render(
     If supplied, processing_uid comes from the authenticated session and selects the real
     processing callbacks and history in place of the standalone viewer callbacks.
     """
-    st.title("영상 뷰어")
+    st.html(_VIEWER_STYLE)
+
+    with st.container(key="pacs_viewer_title"):
+        st.title("영상 뷰어", anchor=False)
+
     expanded = st.toggle("크게 보기", key=f"{key}-expanded")
     if expanded:
         workspace, detail = st.container(), st.container()
