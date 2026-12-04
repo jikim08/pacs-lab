@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from html import escape
 from typing import get_args
 
 
@@ -64,6 +65,113 @@ SaveViewerResult = Callable[[ViewerResult, str, ProcessingParameters, ROI | None
 SaveViewerROI = Callable[[ROI, str | None], None]
 OpenViewerResult = Callable[[str], ViewerResult]
 PANELS = ("영상처리", "ROI 분석", "요약 리포트", "이력")
+
+
+_VIEWER_STYLE = """
+<style>
+.st-key-pacs_viewer_title,
+.st-key-pacs_viewer_info {
+    font-family: 'Noto Sans KR', sans-serif;
+}
+
+.st-key-pacs_viewer_title h1 {
+    font-family: inherit;
+    font-size: calc(26 * 100vh / 960);
+    line-height: 1.5;
+    font-weight: 700;
+    color: #1d1d1d;
+    margin: 0;
+    padding: 0;
+}
+
+.st-key-pacs_viewer_info {
+    background: #fff;
+    border-color: #dedede;
+    border-radius: 7px;
+}
+
+.pacs-viewer-info-row {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+    font-family: 'Noto Sans KR', sans-serif;
+    line-height: 1.6;
+}
+
+.pacs-viewer-info-label {
+    font-size: 12px;
+    color: #777;
+}
+
+.pacs-viewer-info-value {
+    font-size: 13px;
+    color: #222;
+    overflow-wrap: anywhere;
+}
+
+.pacs-viewer-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 80px;
+    padding: 4px 10px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-family: 'Noto Sans KR', sans-serif;
+    font-size: 11px;
+    line-height: 16px;
+}
+
+.pacs-viewer-badge-unassigned {
+    background: #fff;
+    color: #666;
+    border-color: #d8d8d8;
+}
+
+.pacs-viewer-badge-assigned {
+    background: #f4f4f4;
+    color: #222;
+    font-weight: 700;
+}
+
+.pacs-viewer-badge-reviewing {
+    background: #edf3fc;
+    color: #3266c3;
+    border-color: #c5d6f2;
+    font-weight: 700;
+}
+
+.pacs-viewer-badge-done {
+    background: #252525;
+    color: #fff;
+}
+</style>
+"""
+
+
+def _render_info_row(label: str, value: str) -> None:
+    st.html(
+        '<div class="pacs-viewer-info-row">'
+        f'<span class="pacs-viewer-info-label">{escape(label)}</span>'
+        f'<span class="pacs-viewer-info-value">{escape(str(value))}</span>'
+        '</div>'
+    )
+
+
+def _render_status_badge(status: str) -> None:
+    kind = {
+        "미배정": "unassigned",
+        "배정 완료": "assigned",
+        "검토 중": "reviewing",
+        "검토 완료": "done",
+    }.get(status, "unassigned")
+
+    st.html(
+        f'<span class="pacs-viewer-badge pacs-viewer-badge-{kind}">'
+        f'{escape(status)}'
+        '</span>'
+    )
 
 
 def _toggle_roi(key: str, state: AnalysisState) -> None:
