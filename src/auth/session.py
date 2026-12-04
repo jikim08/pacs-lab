@@ -24,6 +24,7 @@ _REFRESH_MARGIN = 60
 _COOKIE_NAME = "pacs_session_id"
 _SESSION_ID_KEY = "_pacs_session_id"
 _COOKIE_MANAGER_KEY = "_pacs_cookie_manager"
+_COOKIE_RESTORED_KEY = "_pacs_cookie_restored"
 
 def _load_user(id_token: str) -> User:
     try:
@@ -42,8 +43,19 @@ def _load_user(id_token: str) -> User:
     }
 
 def init_session() -> None:
-    """현재 화면 실행에서 사용할 쿠키 컴포넌트를 준비한다."""
+    """쿠키 컴포넌트를 준비하고 최초 요청의 로그인 쿠키를 복원한다."""
     st.session_state[_COOKIE_MANAGER_KEY] = CookieController()
+
+    # 현재 Streamlit 세션에서는 한 번만 복원한다.
+    if st.session_state.get(_COOKIE_RESTORED_KEY, False):
+        return
+
+    session_id = st.context.cookies.get(_COOKIE_NAME)
+
+    if isinstance(session_id, str) and session_id:
+        st.session_state[_SESSION_ID_KEY] = session_id
+
+    st.session_state[_COOKIE_RESTORED_KEY] = True
 
 def save_session(id_token: str, refresh_token: str, expires_in: int) -> None:
     """인증을 확인한 뒤 토큰과 만료 시각을 저장한다."""
@@ -82,25 +94,13 @@ def save_session(id_token: str, refresh_token: str, expires_in: int) -> None:
 
 
 def get_current_user() -> User | None:
-    """현재 로그인 사용자를 반환한다.
-
-    비로그인 상태이면 None을 반환한다.
-    반환하는 사용자 정보는 인증이 확인된 정보여야 한다.
-    """
-    cookies = st.session_state[_COOKIE_MANAGER_KEY]
-
-    # 현재 세션에 ID가 없으면 브라우저 쿠키에서 찾습니다.
-    session_id = (
-        st.session_state.get(_SESSION_ID_KEY)
-        or cookies.get(_COOKIE_NAME)
-    )
+    """복원된 세션 ID로 현재 로그인 사용자를 확인한다."""
+    session_id = st.session_state.get(_SESSION_ID_KEY)
 
     if not isinstance(session_id, str) or not session_id:
         return None
 
-    st.session_state[_SESSION_ID_KEY] = session_id
-
-    # 현재 화면이 로그인 상태여도 서버의 유지 기한을 확인합니다.
+    # 서버 세션의 존재 여부와 유지 기한을 확인한다.
     stored = read_session(session_id)
 
     if stored is None:
@@ -191,6 +191,9 @@ def logout() -> None:
 
     for key in list(st.session_state.keys()):
         del st.session_state[key]
+
+    # 로그아웃 뒤 재실행에서 최초 요청의 이전 쿠키를 다시 복원하지 않는다.
+    st.session_state[_COOKIE_RESTORED_KEY] = True
 
     if remember_email:
         st.session_state["_pacs_login_remember_email"] = True
