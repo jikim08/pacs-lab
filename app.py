@@ -66,8 +66,19 @@ def show_login():
 
 def render_viewer(user):
     """선택한 검사의 실제 원본 영상과 검토 기능을 연결한다."""
-    if st.button("검사 목록으로", key="_pacs_app_viewer_back"):
-        move_to(DEFAULT_PAGE)
+    back_column, image_column = st.columns(
+        [1, 4],
+        gap="medium",
+        vertical_alignment="bottom",
+    )
+
+    with back_column:
+        if st.button(
+            "검사 목록으로",
+            key="_pacs_app_viewer_back",
+            width="stretch",
+        ):
+            move_to(DEFAULT_PAGE)
 
     case_id = st.session_state.get(CASE_KEY)
     viewer_key = f"pacs-app-viewer-{user.uid}"
@@ -93,14 +104,15 @@ def render_viewer(user):
     if st.session_state.get(file_key) not in files_by_id:
         st.session_state[file_key] = originals[0]["file_id"]
 
-    file_id = st.selectbox(
-        "원본 영상 선택",
-        options=list(files_by_id),
-        format_func=lambda value: (
-            files_by_id[value].get("original_name") or value
-        ),
-        key=file_key,
-    )
+    with image_column:
+        file_id = st.selectbox(
+            "원본 영상 선택",
+            options=list(files_by_id),
+            format_func=lambda value: (
+                files_by_id[value].get("original_name") or value
+            ),
+            key=file_key,
+        )
 
     # 저장소의 실제 파일을 읽는다. 여기서도 접근 권한을 검사한다.
     info, data = download_image(user.uid, file_id)
