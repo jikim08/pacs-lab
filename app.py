@@ -1,4 +1,5 @@
 import logging
+import time
 
 import streamlit as st
 
@@ -59,6 +60,7 @@ def show_login():
     if result is not None:
         # 로그인 함수에서 저장한 세션으로 사용자 정보를 다시 확인한다.
         st.session_state[PAGE_KEY] = DEFAULT_PAGE
+        time.sleep(1)
         st.rerun()
 
 
