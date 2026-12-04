@@ -69,9 +69,17 @@ PANELS = ("영상처리", "ROI 분석", "요약 리포트", "이력")
 
 _VIEWER_STYLE = """
 <style>
+.stApp:has(.st-key-pacs_viewer_title),
+.stMain:has(.st-key-pacs_viewer_title) {
+    background: #f6f6f6 !important;
+}
+
 /* Match the case list: 64px header + 25px title inset at 960px height. */
 .stMainBlockContainer:has(.st-key-pacs_viewer_title) {
+    max-width: none !important;
     padding-top: calc(89 * 100vh / 960) !important;
+    padding-left: calc(236 * 100vh / 960) !important;
+    padding-right: calc(32 * 100vh / 960) !important;
 }
 
 /* Fixed navigation and header containers have zero-height layout wrappers.
@@ -84,13 +92,27 @@ _VIEWER_STYLE = """
     display: contents;
 }
 
-.st-key-pacs_viewer_title,
-.st-key-pacs_viewer_info {
+:is(.st-key-pacs_viewer_heading, .st-key-pacs_viewer_workspace,
+    .st-key-pacs_viewer_detail, .st-key-pacs_viewer_footer) {
     font-family: 'Noto Sans KR', sans-serif;
+    color: #222;
+}
+
+:is(.st-key-pacs_viewer_heading, .st-key-pacs_viewer_workspace,
+    .st-key-pacs_viewer_detail, .st-key-pacs_viewer_footer)
+    :is(h1, h2, h3, p, label, input, textarea, button, [data-baseweb="select"]) {
+    font-family: 'Noto Sans KR', sans-serif !important;
+}
+
+:is(.st-key-pacs_viewer_heading, .st-key-pacs_viewer_workspace,
+    .st-key-pacs_viewer_detail, .st-key-pacs_viewer_footer)
+    :is(p, label, input, textarea, button) {
+    font-size: 13px;
+    line-height: 1.6;
 }
 
 .st-key-pacs_viewer_title h1 {
-    font-family: inherit;
+    font-family: 'Noto Sans KR', sans-serif !important;
     font-size: calc(26 * 100vh / 960);
     line-height: 1.5;
     font-weight: 700;
@@ -99,14 +121,119 @@ _VIEWER_STYLE = """
     padding: 0;
 }
 
-.st-key-pacs_viewer_info {
+.st-key-pacs_viewer_title [data-testid="stElementContainer"]:has(h1) {
+    min-height: calc(39 * 100vh / 960);
+}
+
+:is(.st-key-pacs_viewer_workspace, .st-key-pacs_viewer_source,
+    .st-key-pacs_viewer_info, .st-key-pacs_viewer_memo) {
     background: #fff;
     border-color: #dedede;
     border-radius: 7px;
 }
 
+.st-key-pacs_viewer_title [data-testid="stCaptionContainer"] p {
+    font-size: calc(13 * 100vh / 960);
+    color: #727272;
+}
+
+.st-key-pacs_viewer_workspace :is(h2, h3) {
+    font-size: 18px;
+    line-height: 1.5;
+    font-weight: 700;
+    padding: 0;
+    margin: 0;
+}
+
+:is(.st-key-pacs_viewer_workspace, .st-key-pacs_viewer_detail)
+    [data-testid="stCaptionContainer"] {
+    color: #777;
+}
+
+.st-key-pacs_viewer_detail [data-testid="stMarkdownContainer"] strong {
+    font-size: 14px;
+    color: #333;
+}
+
+.st-key-pacs_viewer_analysis {
+    background: #fafafa;
+    border-radius: 7px;
+}
+
+.st-key-pacs_viewer_info {
+    gap: 10px;
+}
+
+:is(.st-key-pacs_viewer_workspace, .st-key-pacs_viewer_detail)
+    :is([data-baseweb="select"] > div, [data-baseweb="input"], textarea) {
+    background: #fff;
+    border-color: #d8d8d8;
+    border-radius: 7px;
+}
+
+:is(.st-key-pacs_viewer_heading, .st-key-pacs_viewer_workspace,
+    .st-key-pacs_viewer_detail, .st-key-pacs_viewer_footer)
+    :is([data-testid="stButton"], [data-testid="stFormSubmitButton"]) button {
+    min-height: 38px;
+    border-radius: 7px;
+    border: 1px solid #d8d8d8;
+    background: #fff;
+    color: #333;
+    box-shadow: none;
+}
+
+:is(.st-key-pacs_viewer_workspace, .st-key-pacs_viewer_detail,
+    .st-key-pacs_viewer_footer)
+    :is([data-testid="stButton"], [data-testid="stFormSubmitButton"])
+    button:is([kind="primary"], [data-testid="stBaseButton-primary"]) {
+    background: #252525;
+    border-color: #252525;
+    color: #fff;
+}
+
+:is(.st-key-pacs_viewer_workspace, .st-key-pacs_viewer_detail,
+    .st-key-pacs_viewer_footer)
+    :is([data-testid="stButton"], [data-testid="stFormSubmitButton"])
+    button:hover:enabled {
+    border-color: #777;
+}
+
+:is(.st-key-pacs_viewer_workspace, .st-key-pacs_viewer_detail,
+    .st-key-pacs_viewer_footer)
+    :is([data-testid="stButton"], [data-testid="stFormSubmitButton"])
+    button:disabled {
+    background: #f2f2f2;
+    border-color: #dedede;
+    color: #999;
+    opacity: 1;
+}
+
+:is(.st-key-pacs_viewer_heading, .st-key-pacs_viewer_workspace,
+    .st-key-pacs_viewer_detail, .st-key-pacs_viewer_footer)
+    button:focus-visible {
+    outline: 2px solid #3266c3;
+    outline-offset: 2px;
+}
+
+.st-key-pacs_viewer_workspace button[role="radio"] {
+    font-size: 12px;
+    border-color: #d8d8d8;
+    background: #fff;
+    color: #666;
+}
+
+.st-key-pacs_viewer_workspace
+    button[role="radio"]:is([aria-checked="true"], [aria-pressed="true"],
+        [kind="segmented_controlActive"]) {
+    background: #edf3fc;
+    border-color: #c5d6f2;
+    color: #3266c3;
+}
+
 .pacs-viewer-info-row {
     display: grid;
+    width: 100%;
+    min-width: 0;
     grid-template-columns: 88px minmax(0, 1fr);
     gap: 12px;
     align-items: start;
@@ -120,8 +247,10 @@ _VIEWER_STYLE = """
 }
 
 .pacs-viewer-info-value {
+    min-width: 0;
     font-size: 13px;
     color: #222;
+    white-space: normal;
     overflow-wrap: anywhere;
 }
 
@@ -480,7 +609,7 @@ def _render_image_memo(
 ) -> None:
     result_selected = active == "result" and result is not None
     result_id = result.result_id if result_selected else None
-    with st.container(border=True):
+    with st.container(border=True, key="pacs_viewer_memo"):
         st.markdown("**영상 메모**")
         st.caption(f"대상 · {result.label if result_selected else source.name}")
         if result_selected and result_id is None:
@@ -622,30 +751,41 @@ def render(
     """
     st.html(_VIEWER_STYLE)
 
-    with st.container(key="pacs_viewer_title"):
-        st.title("영상 뷰어", anchor=False)
+    with st.container(
+        key="pacs_viewer_heading", horizontal=True,
+        horizontal_alignment="distribute", vertical_alignment="center",
+    ):
+        with st.container(key="pacs_viewer_title", gap="xxsmall"):
+            st.title("영상 뷰어", anchor=False)
+            st.caption("원본과 처리 결과를 비교하고 검토 업무를 진행하세요.")
+        with st.container(width="content"):
+            expanded = st.toggle("크게 보기", key=f"{key}-expanded")
 
-    expanded = st.toggle("크게 보기", key=f"{key}-expanded")
     if expanded:
-        workspace, detail = st.container(), st.container()
+        workspace_column, detail_column = st.container(), st.container()
     else:
-        workspace, detail = st.columns([3.1, 1.35], gap="medium")
+        workspace_column, detail_column = st.columns([3.1, 1.35], gap="medium")
+    workspace = workspace_column.container(border=True, key="pacs_viewer_workspace")
+    detail = detail_column.container(key="pacs_viewer_detail")
 
     # Create the footer after both content containers so it stays below them,
     # including when an empty or unavailable image returns early.
     if on_back is not None:
-        with st.container(horizontal=True, horizontal_alignment="right"):
+        with st.container(
+            key="pacs_viewer_footer", horizontal=True, horizontal_alignment="right",
+        ):
             if st.button("검사 목록으로", key=f"{key}-back"):
                 on_back()
 
     if source_options and source_selection_key is not None:
         with detail:
-            st.selectbox(
-                "원본 영상 선택",
-                options=list(source_options),
-                format_func=source_options.__getitem__,
-                key=source_selection_key,
-            )
+            with st.container(border=True, key="pacs_viewer_source"):
+                st.selectbox(
+                    "원본 영상 선택",
+                    options=list(source_options),
+                    format_func=source_options.__getitem__,
+                    key=source_selection_key,
+                )
 
     if cases is not None:
         with detail:
@@ -728,9 +868,13 @@ def render(
 
     with workspace:
         with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
-            with st.container(width="content", gap="xxsmall"):
-                st.subheader(f"{case['case_id']} · {case['exam_type']}")
-                _render_status_badge(case["status"])
+            with st.container(
+                horizontal=True, width="stretch", vertical_alignment="center", gap="small",
+            ):
+                with st.container(width="content"):
+                    st.subheader(f"{case['case_id']} · {case['exam_type']}")
+                with st.container(width="content"):
+                    _render_status_badge(case["status"])
             if (start_review is not None and case["status"] == "배정 완료"
                     and st.button("검토 시작", type="primary", key=f"{key}-start")):
                 try:
@@ -785,7 +929,7 @@ def render(
         panel_key = f"{key}-panel"
         if panel_key not in st.session_state:
             st.session_state[panel_key] = PANELS[0]
-        with st.container(border=True):
+        with st.container(border=True, key="pacs_viewer_analysis"):
             panel = st.segmented_control(
                 "영상 작업", PANELS, required=True, key=panel_key, label_visibility="collapsed",
             )
