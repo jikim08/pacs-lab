@@ -69,6 +69,21 @@ PANELS = ("영상처리", "ROI 분석", "요약 리포트", "이력")
 
 _VIEWER_STYLE = """
 <style>
+/* Match the case list: 64px header + 25px title inset at 960px height. */
+.stMainBlockContainer:has(.st-key-pacs_viewer_title) {
+    padding-top: calc(89 * 100vh / 960) !important;
+}
+
+/* Fixed navigation and header containers have zero-height layout wrappers.
+   Remove those wrapper boxes so they do not add two 16px flex gaps. */
+.stMainBlockContainer:has(.st-key-pacs_viewer_title)
+    > [data-testid="stVerticalBlock"]
+    > [data-testid="stLayoutWrapper"]:has(
+        > :is(.st-key-pacs_nav, .st-key-pacs_top)
+    ) {
+    display: contents;
+}
+
 .st-key-pacs_viewer_title,
 .st-key-pacs_viewer_info {
     font-family: 'Noto Sans KR', sans-serif;
