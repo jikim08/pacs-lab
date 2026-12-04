@@ -656,22 +656,35 @@ def render(
     active = st.session_state.get(active_key, "original") if result else "original"
     selecting_roi = can_analyze and state.selecting_roi
     with detail:
-        with st.container(border=True):
+        with st.container(border=True, key="pacs_viewer_info"):
             st.markdown("**환자·검사 정보**")
-            st.write(case["patient_id"], case["case_id"])
-            st.caption(case["exam_type"])
-            image_format = {"image/png": "PNG", "image/jpeg": "JPEG"}.get(
-                source.content_type, source.content_type,
-            )
-            modalities = [image_format]
+
+            _render_info_row("환자 ID", case["patient_id"])
+            _render_info_row("검사 ID", case["case_id"])
+            _render_info_row("검사 종류", case["exam_type"])
+
+            image_format = {
+                "image/png": "PNG",
+                "image/jpeg": "JPEG",
+                "application/dicom": "DICOM",
+            }.get(source.content_type, source.content_type)
+            _render_info_row("파일 형식", image_format)
+
             if source.modality:
-                modalities.append(source.modality)
+                _render_info_row("Modality", source.modality)
+
             if source.view_position:
-                modalities.append(f"촬영 방향 {source.view_position}")
+                _render_info_row("촬영 방향", source.view_position)
+
             rows, columns = source.pixels.shape
-            modalities.append(f"{columns} × {rows} px")
-            st.caption(" · ".join(modalities))
-            st.caption(f"선택 영상 · {result.label if result and active == 'result' else source.name}")
+            _render_info_row("영상 크기", f"{columns} × {rows} px")
+
+            selected_name = (
+                result.label
+                if result is not None and active == "result"
+                else source.name
+            )
+            _render_info_row("선택 영상", selected_name)
 
         if review_records is not None or save_memo is not None:
             _render_image_memo(
@@ -683,7 +696,7 @@ def render(
         with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
             with st.container(width="content", gap="xxsmall"):
                 st.subheader(f"{case['case_id']} · {case['exam_type']}")
-                st.caption(case["status"])
+                _render_status_badge(case["status"])
             if (start_review is not None and case["status"] == "배정 완료"
                     and st.button("검토 시작", type="primary", key=f"{key}-start")):
                 try:
