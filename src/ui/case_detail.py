@@ -594,6 +594,9 @@ def render(
     complete_review: Callable[[], None] | None = None,
     completion_block_reason: str | None = None,
     processing_uid: str | None = None,
+    source_options: dict[str, str] | None = None,
+    source_selection_key: str | None = None,
+    on_back: Callable[[], None] | None = None,
 ) -> None:
     """Render an already-authorized case passed by the application layer.
 
@@ -612,6 +615,22 @@ def render(
         workspace, detail = st.container(), st.container()
     else:
         workspace, detail = st.columns([3.1, 1.35], gap="medium")
+
+    # Create the footer after both content containers so it stays below them,
+    # including when an empty or unavailable image returns early.
+    if on_back is not None:
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            if st.button("검사 목록으로", key=f"{key}-back"):
+                on_back()
+
+    if source_options and source_selection_key is not None:
+        with detail:
+            st.selectbox(
+                "원본 영상 선택",
+                options=list(source_options),
+                format_func=source_options.__getitem__,
+                key=source_selection_key,
+            )
 
     if cases is not None:
         with detail:
