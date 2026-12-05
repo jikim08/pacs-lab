@@ -14,7 +14,7 @@ from src.processing.image_io import decode_image, read_dicom_pixel_spacing
 from src.repositories.review import get_case_assignment
 from src.services import review as review_service
 from src.services.access_policy import require_case_review
-from src.services.case import get_case_detail
+from src.services.case import get_case_detail, require_case_editable
 from src.services.image import download_image
 from src.ui import case_detail, case_list, case_register, login, review_assign
 from src.ui.components import exam_list, layout
@@ -176,7 +176,17 @@ def render_page(page, user):
         if event.kind == case_list.EVENT_OPEN_VIEWER:
             move_to(layout.SCREEN_IMAGE_VIEWER, case_id=event.case_id)
         elif event.kind == case_list.EVENT_EDIT:
-            st.toast("검사 수정 화면은 아직 연결되지 않았습니다.")
+            # 목록 표시 이후 배정·상태가 바뀌었을 수 있어 진입 시 다시 검사한다.
+            require_case_editable(user.uid, event.case_id)
+            case = get_case_detail(user.uid, event.case_id)
+            originals = [
+                info for info in case.get("files", [])
+                if info.get("kind") == "ORIGINAL"
+            ]
+            case_register.start_edit(
+                case_register.edit_target_from_case(case, originals)
+            )
+            move_to(layout.SCREEN_CASE_REGISTER, case_id=event.case_id)
 
     elif page == layout.SCREEN_CASE_REGISTER:
         event = case_register.render(user)
@@ -186,8 +196,6 @@ def render_page(page, user):
 
         if event.kind == case_register.EVENT_NAVIGATE:
             move_to(event.target or DEFAULT_PAGE)
-        elif event.kind == case_register.EVENT_UPDATE:
-            st.toast("수정 저장 서비스는 아직 연결되지 않았습니다.")
 
     elif page == layout.SCREEN_REVIEW_ASSIGN:
         review_assign.render(user)
@@ -225,7 +233,12 @@ def main():
     if page not in screens:
         move_to(DEFAULT_PAGE)
 
-    target = layout.render(active=page, screens=screens, user=user)
+    page_title = (
+        "검사 수정"
+        if page == layout.SCREEN_CASE_REGISTER and case_register.is_editing()
+        else None
+    )
+    target = layout.render(active=page, screens=screens, user=user, page=page_title)
 
     if target == layout.LOGOUT:
         session.logout()
