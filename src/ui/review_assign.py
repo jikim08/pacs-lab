@@ -1,0 +1,1254 @@
+"""PACS 검토 배정 화면 (Figma 1440×960, case_list.py와 같은 CSS 좌표 방식).
+
+구성: 상태 카드, 환자 검색·등록일 달력, 미배정/배정 완료 탭 검사 표, 배정 창, 검토자 업무 현황
+검색 조건: 처음에는 등록일 전체 기간(모든 검사)으로 열린다. 달력은 검사 목록 화면과 같다.
+권한: 업무 담당자만 연다 (사이드바 메뉴 + 화면 입구에서 services.review.can_assign 확인).
+저장: services.review.assign_reviewer. 이력 저장만 실패하면 세션에 남겼다가
+      다음 배정 때 services.review.save_pending_history로 다시 저장한다.
+
+app.py는 render(current_user)를 호출한다. 사이드바·상단 바·로그아웃은 components.layout이 맡는다.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date
+
+import streamlit as st
+
+from src.exception import AppError, ConflictError
+from src.ui.components import exam_list, widgets
+from src.ui.components.exam_list import (
+    STATUS_ASSIGNED,
+    STATUS_DONE,
+    STATUS_REVIEWING,
+    STATUS_UNASSIGNED,
+    ExamRecord,
+)
+from src.ui.components.user import CurrentUser
+from src.ui.components.widgets import CALENDAR_PRESETS, KST, WEEKDAY_LABELS
+
+_logger = logging.getLogger(__name__)
+
+# ── 업무 규칙 ────────────────────────────────────────────────────────────────
+
+# 검사 표 탭: 미배정(배정) / 배정 완료(재배정)
+TAB_UNASSIGNED = "unassigned"
+TAB_ASSIGNED = "assigned"
+TAB_STATUS = {TAB_UNASSIGNED: STATUS_UNASSIGNED, TAB_ASSIGNED: STATUS_ASSIGNED}
+
+# 업무 현황의 남은 검토 = 배정 완료 + 검토 중
+PENDING_STATUSES = frozenset({STATUS_ASSIGNED, STATUS_REVIEWING})
+
+# 검토 담당자 목록 캐시 시간(초)
+REVIEWER_CACHE_SECONDS = 30
+
+# ── 안내 문구 ────────────────────────────────────────────────────────────────
+
+MSG_NEED_ADMIN = "업무 담당자만 검토 배정 화면을 이용할 수 있습니다."
+MSG_NO_UNASSIGNED = "조건에 맞는 미배정 검사가 없습니다."
+MSG_NO_ASSIGNED = "조건에 맞는 배정 완료 검사가 없습니다."
+MSG_NO_REVIEWERS = "표시할 검토 담당자가 없습니다."
+MSG_REVIEWERS_FAILED = "검토 담당자 목록을 불러오지 못했습니다."
+
+# 배정 창
+ASSIGN_TITLES = {False: "검토자 배정", True: "검토자 재배정"}
+ASSIGN_GUIDE = "선택한 검사를 담당할 검토자를 지정하세요."
+CURRENT_REVIEWER_TAG = "현재 담당"  # 재배정 창의 기존 검토자 표시
+
+# 결과 안내 창: 제목과 (안내, 보조 문구)
+DONE_TITLES = {False: "배정이 완료되었습니다.", True: "재배정이 완료되었습니다."}
+DONE_LINES = {
+    False: ("선택한 검사를 담당 검토자에게 배정했습니다.", "검사 목록에서 배정 상태를 확인할 수 있습니다."),
+    True: ("선택한 검사의 담당 검토자를 변경했습니다.", "검사 목록에서 배정 상태를 확인할 수 있습니다."),
+}
+# 담당자는 저장했지만 이력을 기록하지 못함
+DONE_HISTORY_PENDING = ("담당 검토자는 지정했지만 배정 이력을 기록하지 못했습니다.", "다음 배정을 할 때 기록을 다시 시도합니다.")
+FAIL_TITLES = {False: "배정이 실패하였습니다.", True: "재배정이 실패하였습니다."}
+FAIL_SAME_REVIEWER = ("이미 배정된 담당 검토자입니다.", "검토자를 다시 확인해주세요.")
+FAIL_CASE_CHANGED = ("검사 상태가 바뀌었습니다.", "목록을 새로 불러왔습니다. 다시 확인해주세요.")
+FAIL_SAVE = ("배정을 저장하지 못했습니다.", "잠시 후 다시 시도해주세요.")
+
+# ── 세션 상태 키 (_STATE_PREFIX로 시작하는 키는 reset_state가 지움) ──────────────
+
+_STATE_PREFIX = "_pacs_asg_"
+_TAB_KEY = "_pacs_asg_tab"
+_SELECTED_KEY = "_pacs_asg_selected"  # 체크한 case_id
+_QUERY_KEY = "_pacs_asg_query"  # 검색 입력칸
+_DATES_KEY = "_pacs_asg_dates"  # 검색 전 등록일 기간
+_APPLIED_KEY = "_pacs_asg_applied"  # 적용한 검색 조건
+_USER_KEY = "_pacs_asg_user"  # 화면을 그린 사용자
+_REVIEWERS_CACHE_KEY = "_pacs_asg_reviewers_cache"
+_DIALOG_KEY = "_pacs_asg_dialog"  # 열린 배정 창
+_PICK_KEY = "_pacs_asg_pick"  # 고른 검토자 UID
+_RESULT_KEY = "_pacs_asg_result"  # 결과 안내 창
+# 저장하지 못한 배정 이력 (reset_state가 지우지 않도록 다른 접두어)
+_PENDING_HISTORY_KEY = "_pacs_assign_pending_history"
+_CAL_OPEN_KEY = "_pacs_asg_cal_open"
+_CAL_DRAFT_KEY = "_pacs_asg_cal_draft"
+_CAL_MONTH_KEY = "_pacs_asg_cal_month"
+
+
+# ── 데이터 형식 ──────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Reviewer:
+    uid: str
+    name: str
+
+
+@dataclass(frozen=True)
+class ReviewerLoad:
+    """검토자 업무 현황 한 줄."""
+
+    uid: str
+    name: str
+    pending: int  # 남은 검토
+    total: int  # 배정된 전체
+
+    @property
+    def ratio(self) -> float:
+        return self.pending / self.total if self.total else 0.0
+
+
+@dataclass(frozen=True)
+class AssignFilter:
+    query: str
+    start: date | None  # None이면 기간 제한 없음(전체 기간)
+    end: date | None
+
+
+@dataclass(frozen=True)
+class AssignTarget:
+    """배정 창을 연 검사 (배정 완료 탭이면 재배정)."""
+
+    case_id: str
+    reassign: bool
+
+
+@dataclass(frozen=True)
+class AssignResult:
+    """결과 안내 창 내용."""
+
+    ok: bool
+    reassign: bool
+    lines: tuple[str, str]  # (안내, 보조 문구)
+
+
+# ── 데이터 불러오기 ──────────────────────────────────────────────────────────
+
+def _clean(value: object) -> str:
+    return "" if value is None else str(value).strip()
+
+
+def load_reviewers(user: CurrentUser) -> list[Reviewer]:
+    """배정할 수 있는 검토 담당자 목록 (이름순)."""
+    from src.services.review import list_assignable_reviewers
+
+    reviewers = []
+    for row in list_assignable_reviewers(user.uid):
+        uid = _clean(row.get("uid"))
+        if uid:
+            reviewers.append(Reviewer(uid=uid, name=_clean(row.get("name")) or uid))
+    return sorted(reviewers, key=lambda r: (r.name, r.uid))
+
+
+def reviewer_workload(reviewers: Iterable[Reviewer], exams: Iterable[ExamRecord]) -> list[ReviewerLoad]:
+    """검토자별 (남은 검토, 배정된 전체) 건수. 불러온 검사 전체 기준."""
+    exams = list(exams)
+    loads = []
+    for reviewer in reviewers:
+        mine = [e for e in exams if e.assignee_uid == reviewer.uid]
+        pending = sum(1 for e in mine if e.status in PENDING_STATUSES)
+        loads.append(ReviewerLoad(reviewer.uid, reviewer.name, pending, len(mine)))
+    return loads
+
+
+def split_by_tab(exams: Iterable[ExamRecord]) -> dict[str, list[ExamRecord]]:
+    """검사를 미배정 / 배정 완료 탭으로 나눈다."""
+    tabs: dict[str, list[ExamRecord]] = {TAB_UNASSIGNED: [], TAB_ASSIGNED: []}
+    for exam in exams:
+        for tab, status in TAB_STATUS.items():
+            if exam.status == status:
+                tabs[tab].append(exam)
+    return tabs
+
+
+def _keep_pending(history: dict) -> None:
+    """저장하지 못한 배정 이력을 세션에 남긴다."""
+    st.session_state.setdefault(_PENDING_HISTORY_KEY, []).append(history)
+
+
+def retry_pending_history(user: CurrentUser) -> int:
+    """남겨 둔 배정 이력을 다시 저장하고(services.review.save_pending_history), 남은 건수를 돌려준다."""
+    from src.exception import ValidationError
+    from src.services.review import save_pending_history
+
+    left = []
+    for history in st.session_state.get(_PENDING_HISTORY_KEY) or []:
+        try:
+            save_pending_history(user.uid, history)
+        except ValidationError:
+            _logger.warning("올바르지 않은 배정 이력이라 버림: %s", history, exc_info=True)
+        except Exception:
+            left.append(history)
+    if left:
+        st.session_state[_PENDING_HISTORY_KEY] = left
+    else:
+        st.session_state.pop(_PENDING_HISTORY_KEY, None)
+    return len(left)
+
+
+def _get_reviewers(user: CurrentUser) -> tuple[list[Reviewer], bool]:
+    """검토 담당자 목록 (캐시 사용). (목록, 실패 여부)"""
+    cached = st.session_state.get(_REVIEWERS_CACHE_KEY)
+    now = time.monotonic()
+    if cached is not None and cached[0] == user.uid and now - cached[1] < REVIEWER_CACHE_SECONDS:
+        return cached[2], False
+    try:
+        reviewers = load_reviewers(user)
+    except Exception:
+        _logger.exception("검토 담당자 목록 불러오기 실패")
+        return [], True
+    st.session_state[_REVIEWERS_CACHE_KEY] = (user.uid, now, reviewers)
+    return reviewers, False
+
+
+def refresh_reviewers() -> None:
+    """검토 담당자 캐시를 지운다."""
+    st.session_state.pop(_REVIEWERS_CACHE_KEY, None)
+
+
+def reset_state() -> None:
+    """이 화면의 세션 값을 지운다."""
+    for key in [k for k in st.session_state.keys() if str(k).startswith(_STATE_PREFIX)]:
+        del st.session_state[key]
+
+
+# ── 검색 ────────────────────────────────────────────────────────────────────
+
+def default_filter() -> AssignFilter:
+    """기본 검색 조건 (전체 기간)."""
+    base = exam_list.default_filter(all_dates=True)
+    return AssignFilter("", base.start, base.end)
+
+
+def search_exams(user: CurrentUser) -> tuple[list[ExamRecord], bool]:
+    """적용한 검색 조건(검색어·등록일 기간)에 맞는 검사. (목록, 실패 여부)"""
+    condition = st.session_state.get(_APPLIED_KEY) or default_filter()
+    return exam_list.search_exams(
+        user, exam_list.SearchFilter(condition.query, condition.start, condition.end, exam_list.ALL, exam_list.ALL)
+    )
+
+
+# ── 화면 배치 CSS (--u = 화면 높이 / 960, 좌표는 Figma 값) ────────────────────
+
+_STYLE = """
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap');
+
+html, body, .stApp, .stMain { background:#f6f6f6 !important; }
+
+/* 처리 중 화면(검사 목록 화면과 같음): 실행이 0.4초 넘게 걸리면 화면을 살짝 덮고 회전 표시를 띄웁니다. */
+[data-testid="stApp"][data-test-script-state="running"]::before,
+[data-testid="stApp"][data-test-script-state="running"]::after {
+  content:''; position:fixed; z-index:1000000; visibility:hidden; opacity:0;
+  animation:pacs-loading-show 0.2s ease 0.4s forwards;
+}
+[data-testid="stApp"][data-test-script-state="running"]::before { inset:0; background:rgba(40, 40, 40, 0.18); }
+[data-testid="stApp"][data-test-script-state="running"]::after {
+  left:50%; top:50%; width:calc(44 * 100vh / 960); height:calc(44 * 100vh / 960);
+  margin:calc(-22 * 100vh / 960) 0 0 calc(-22 * 100vh / 960); border-radius:50%;
+  border:calc(4 * 100vh / 960) solid rgba(255, 255, 255, 0.8); border-top-color:#292929;
+  animation:pacs-loading-show 0.2s ease 0.4s forwards, pacs-loading-spin 0.8s linear infinite;
+}
+@keyframes pacs-loading-show { to { visibility:visible; opacity:1; } }
+@keyframes pacs-loading-spin { to { transform:rotate(360deg); } }
+[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"],
+[data-testid="stSidebar"], #MainMenu, footer { display:none !important; }
+.stMainBlockContainer { max-width:none !important; padding:0 !important; margin:0 !important; }
+
+.st-key-pacs_asg_stage {
+  --u:calc(100vh / 960);
+  position:fixed !important; inset:0; z-index:1; overflow:hidden;
+  background:#f6f6f6; color:#222; font-family:'Noto Sans KR', sans-serif; font-weight:400;
+}
+.st-key-pacs_asg_stage * { box-sizing:border-box; }
+
+/* Streamlit 요소의 기본 간격·여백·글꼴을 없앱니다. */
+.st-key-pacs_asg_stage [data-testid="stVerticalBlock"],
+.st-key-pacs_asg_stage [data-testid="stHorizontalBlock"] { gap:0 !important; }
+.st-key-pacs_asg_stage [data-testid="stElementContainer"] { margin:0 !important; }
+.st-key-pacs_asg_stage [data-testid="stMarkdown"],
+.st-key-pacs_asg_stage [data-testid="stMarkdownContainer"],
+.st-key-pacs_asg_stage [data-testid="stHeading"],
+.st-key-pacs_asg_stage [data-testid="stHeadingWithActionElements"],
+.st-key-pacs_asg_stage [data-testid="stMarkdownContainer"] p,
+.st-key-pacs_asg_stage h1, .st-key-pacs_asg_stage h2, .st-key-pacs_asg_stage h3 {
+  margin:0 !important; padding:0 !important; font-family:inherit; font-size:inherit;
+  font-weight:inherit; line-height:inherit; letter-spacing:normal; color:inherit; white-space:inherit;
+}
+.st-key-pacs_asg_stage [data-testid="stHeaderActionElements"] { display:none !important; }
+.st-key-pacs_asg_stage button { font-family:inherit !important; }
+.st-key-pacs_asg_stage [data-testid="stButtonShortcut"], .st-key-pacs_asg_stage kbd { display:none !important; }
+.st-key-pacs_asg_stage button:focus-visible { outline:2px solid #555 !important; outline-offset:2px; }
+
+/* 절대 좌표로 배치하는 블록 */
+.st-key-pacs_asg_main, .st-key-pacs_asg_title,
+.st-key-pacs_asg_stats, .st-key-pacs_asg_filters, .st-key-pacs_asg_table, .st-key-pacs_asg_load {
+  position:absolute !important;
+}
+/* 절대 좌표로 배치하는 글자 칸: 내용 너비만큼만 차지하고 한 줄로 표시합니다. */
+[class*="st-key-pacs_asg_stat_label_"], [class*="st-key-pacs_asg_stat_value_"], [class*="st-key-pacs_asg_stat_note_"],
+[class*="st-key-pacs_asg_th_"], [class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"],
+[class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_ccid_"], [class*="st-key-pacs_asg_cexam_"], [class*="st-key-pacs_asg_ctime_"],
+.st-key-pacs_asg_load_title, .st-key-pacs_asg_load_sub,
+[class*="st-key-pacs_asg_rv_name_"], [class*="st-key-pacs_asg_rv_wait_"], [class*="st-key-pacs_asg_rv_count_"] {
+  position:absolute !important; width:auto !important; white-space:nowrap;
+}
+/* 넘치면 말줄임(…)으로 자르는 글자 칸 */
+[class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"], [class*="st-key-pacs_asg_cexam_"],
+[class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_ccid_"], [class*="st-key-pacs_asg_rv_name_"] { overflow:hidden; }
+:is([class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"], [class*="st-key-pacs_asg_cexam_"],
+    [class*="st-key-pacs_asg_cpid_"], [class*="st-key-pacs_asg_ccid_"], [class*="st-key-pacs_asg_rv_name_"])
+  :is([data-testid="stElementContainer"], [data-testid="stMarkdown"], [data-testid="stMarkdownContainer"], p) {
+  width:100% !important; max-width:100%; overflow:hidden; text-overflow:ellipsis;
+}
+
+/* ── 본문 (상단 바 아래, 사이드바 오른쪽) ── */
+.st-key-pacs_asg_main { left:calc(204 * var(--u)); right:0; top:calc(64 * var(--u)); bottom:0; width:auto !important; }
+.st-key-pacs_asg_title { left:calc(32 * var(--u)); top:calc(25 * var(--u)); width:auto !important; white-space:nowrap; }
+.st-key-pacs_asg_title_text { font-size:calc(26 * var(--u)); line-height:calc(39 * var(--u)); font-weight:700; color:#1d1d1d; }
+.st-key-pacs_asg_subtitle { margin:calc(5 * var(--u)) 0 0 1px; font-size:calc(13 * var(--u)); line-height:calc(20 * var(--u)); color:#727272; }
+
+/* 상태 카드 5개(검사 목록 화면과 같음): 높이 88, 화면 폭을 5등분 */
+.st-key-pacs_asg_stage .st-key-pacs_asg_stats {
+  left:calc(32 * var(--u)); right:calc(30 * var(--u)); top:calc(110 * var(--u)); width:auto !important;
+  flex-wrap:nowrap !important; gap:calc(17.33 * var(--u)) !important;
+}
+.st-key-pacs_asg_stats > div { flex:1 1 0 !important; width:auto !important; min-width:0 !important; }
+[class*="st-key-pacs_asg_stat_card_"] {
+  position:relative; width:100% !important; height:calc(88 * var(--u)) !important; flex:0 0 auto !important;
+  background:#fff; border:1px solid #e1e1e1; border-radius:calc(7 * var(--u)); overflow:hidden;
+}
+[class*="st-key-pacs_asg_stat_card_accent_"]::before {
+  content:''; position:absolute; left:-1px; top:calc(16 * var(--u)); width:3px; height:calc(54 * var(--u)); border-radius:1px; background:#333;
+}
+.st-key-pacs_asg_stat_card_accent_reviewing::before { background:#3266c3; }
+[class*="st-key-pacs_asg_stat_label_"] {
+  left:calc(17 * var(--u)); top:calc(12 * var(--u)); font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#626262;
+}
+[class*="st-key-pacs_asg_stat_value_"] {
+  left:calc(17 * var(--u)); top:calc(33 * var(--u)); font-size:calc(28 * var(--u)); line-height:calc(42 * var(--u)); font-weight:700; color:#222;
+}
+[class*="st-key-pacs_asg_stat_note_"] {
+  left:calc(107 * var(--u)); top:calc(53 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#777;
+}
+
+/* 검색 조건 줄: 검사 표와 같은 폭(오른쪽은 업무 현황 앞 30), 칸 사이 16 */
+.st-key-pacs_asg_stage .st-key-pacs_asg_filters {
+  left:calc(32 * var(--u)); right:calc(444 * var(--u)); top:calc(220 * var(--u)); width:auto !important;
+  flex-wrap:nowrap !important; align-items:flex-end !important; gap:calc(16 * var(--u)) !important;
+}
+.st-key-pacs_asg_filters > div { flex:0 0 auto !important; width:auto !important; min-width:0 !important; }
+.st-key-pacs_asg_filters > div:has(> .st-key-pacs_asg_field_query) { flex:1 1 auto !important; }
+[class*="st-key-pacs_asg_field_"] { gap:0 !important; }
+.st-key-pacs_asg_field_query { width:100% !important; min-width:calc(160 * var(--u)) !important; }
+.st-key-pacs_asg_field_dates { width:calc(280 * var(--u)) !important; }
+.st-key-pacs_asg_field_search { width:calc(68 * var(--u)) !important; }
+[class*="st-key-pacs_asg_label_"] {
+  margin-bottom:calc(5 * var(--u)); white-space:nowrap; font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#666;
+}
+.st-key-pacs_asg_field_query [data-testid="stTextInput"] { width:100% !important; }
+.st-key-pacs_asg_field_query [data-testid="stTextInputRootElement"] {
+  height:calc(42 * var(--u)) !important; min-height:0 !important;
+  background:#fff @ICON_SEARCH_FIELD@ calc(12 * var(--u)) center / calc(18 * var(--u)) no-repeat !important;
+  border:1px solid #d7d7d7 !important; border-radius:calc(6 * var(--u)) !important; box-shadow:none !important;
+}
+.st-key-pacs_asg_field_query [data-testid="stTextInputRootElement"]:focus-within { border-color:#555 !important; }
+.st-key-pacs_asg_field_query [data-testid="stTextInputRootElement"] > div,
+.st-key-pacs_asg_field_query [data-baseweb="base-input"] { background:transparent !important; }
+.st-key-pacs_asg_field_query input {
+  height:100% !important; padding:0 calc(12 * var(--u)) 0 calc(39 * var(--u)) !important;
+  background:transparent !important; color:#444 !important; -webkit-text-fill-color:#444;
+  caret-color:#222; font-family:inherit !important; font-size:calc(12 * var(--u)) !important;
+}
+.st-key-pacs_asg_field_query input::placeholder { color:#858585 !important; -webkit-text-fill-color:#858585; opacity:1; }
+.st-key-pacs_asg_field_query [data-testid="InputInstructions"] { display:none !important; }
+/* 등록일 칸: 버튼을 입력칸 모양으로. 누르면 아래 달력이 열림 */
+.st-key-pacs_asg_field_dates { position:relative !important; overflow:visible !important; }
+.st-key-pacs_asg_dates_button button {
+  width:100% !important; height:calc(42 * var(--u)) !important; min-height:0 !important;
+  padding:0 calc(12 * var(--u)) 0 calc(39 * var(--u)) !important; justify-content:flex-start !important;
+  background:#fff @ICON_CALENDAR@ calc(12 * var(--u)) center / calc(18 * var(--u)) no-repeat !important;
+  border:1px solid #d7d7d7 !important; border-radius:calc(6 * var(--u)) !important; box-shadow:none !important;
+  color:#444 !important; font-weight:400 !important; cursor:pointer;
+}
+.st-key-pacs_asg_dates_button button > div { justify-content:flex-start !important; width:100%; }
+.st-key-pacs_asg_dates_button button p { font-size:calc(12 * var(--u)) !important; white-space:pre; }
+.st-key-pacs_asg_dates_button button:hover,
+.st-key-pacs_asg_dates_box_open .st-key-pacs_asg_dates_button button { border-color:#555 !important; }
+/* 검색 버튼: 68×42, 배경 #f7f7f7 */
+.st-key-pacs_asg_field_search button {
+  width:100% !important; height:calc(42 * var(--u)) !important; min-height:0 !important; padding:0 !important;
+  border:1px solid #d7d7d7 !important; border-radius:calc(6 * var(--u)) !important; box-shadow:none !important;
+  background:#f7f7f7 @ICON_SEARCH_BUTTON@ center / calc(18 * var(--u)) no-repeat !important;
+}
+.st-key-pacs_asg_field_search button:hover { background-color:#eee !important; }
+.st-key-pacs_asg_field_search button p { font-size:0 !important; }
+
+/* ── 등록일 달력(검사 목록 화면과 같음): 등록일 칸과 같은 폭, 글자는 검색 조건 줄과 같은 10~12 ── */
+.st-key-pacs_asg_cal_backdrop {
+  position:fixed !important; inset:0; z-index:30; width:100vw !important; height:100vh !important; opacity:0;
+}
+.st-key-pacs_asg_cal_backdrop * { width:100% !important; height:100% !important; cursor:default !important; }
+.st-key-pacs_asg_stage .st-key-pacs_asg_cal {
+  position:absolute !important; z-index:31; left:0; top:calc(100% + 6 * var(--u));
+  width:100% !important; min-width:0 !important; max-width:none !important;
+  padding:calc(14 * var(--u)) !important; gap:calc(10 * var(--u)) !important;
+  background:#fff; border:1px solid #e1e1e1; border-radius:calc(8 * var(--u));
+  box-shadow:0 calc(6 * var(--u)) calc(18 * var(--u)) rgba(0, 0, 0, 0.08);
+  color:#252525; line-height:1.5;
+}
+.st-key-pacs_asg_cal > div { width:100% !important; max-width:none !important; }
+/* 달력 안 버튼: 기본 모양 제거, 칸 채우기 (:where로 우선순위 낮춤) */
+.st-key-pacs_asg_cal :where([data-testid="stElementContainer"], [data-testid="stButton"]) { width:100% !important; height:100% !important; }
+.st-key-pacs_asg_cal [data-testid="stButton"] { display:flex !important; line-height:0; }
+.st-key-pacs_asg_cal button {
+  width:100% !important; height:100% !important; min-height:0 !important; padding:0 !important;
+  border:0 !important; border-radius:calc(6 * var(--u)) !important; background:transparent !important; box-shadow:none !important;
+  color:inherit !important; font-size:inherit !important; font-weight:inherit !important; line-height:1.5 !important;
+}
+.st-key-pacs_asg_cal button p { font-size:inherit !important; font-weight:inherit !important; line-height:inherit !important; }
+/* 제목 줄: 12 Bold + 닫기 16×16 */
+.st-key-pacs_asg_stage .st-key-pacs_asg_cal_head { flex-wrap:nowrap !important; align-items:center !important; }
+.st-key-pacs_asg_cal_head > div:first-child { flex:1 1 auto !important; min-width:0; }
+.st-key-pacs_asg_cal_title { font-size:calc(12 * var(--u)); font-weight:700; color:#252525; }
+.st-key-pacs_asg_cal_head > div:last-child, .st-key-pacs_asg_cal_close {
+  flex:0 0 auto !important; width:calc(16 * var(--u)) !important; height:calc(16 * var(--u)) !important;
+}
+.st-key-pacs_asg_cal_close button, .st-key-pacs_asg_cal_prev button, .st-key-pacs_asg_cal_next button {
+  font-size:0 !important; background-position:center !important; background-size:calc(16 * var(--u)) !important;
+  background-repeat:no-repeat !important; cursor:pointer; opacity:0.75;
+}
+:is(.st-key-pacs_asg_cal_close, .st-key-pacs_asg_cal_prev, .st-key-pacs_asg_cal_next) button:hover { opacity:1; }
+.st-key-pacs_asg_cal_close button { background-image:@ICON_CLOSE@ !important; }
+.st-key-pacs_asg_cal_close button p, .st-key-pacs_asg_cal_prev button p, .st-key-pacs_asg_cal_next button p { font-size:0 !important; }
+/* 시작일·종료일 칸: 배경 #f7f7f7, 사이 6 */
+.st-key-pacs_asg_stage .st-key-pacs_asg_cal_range { flex-wrap:nowrap !important; gap:calc(6 * var(--u)) !important; }
+.st-key-pacs_asg_cal_range > div { flex:1 1 0 !important; min-width:0; }
+.st-key-pacs_asg_stage [class*="st-key-pacs_asg_cal_box_"] {
+  gap:calc(1 * var(--u)) !important; padding:calc(6 * var(--u)) calc(10 * var(--u)) !important;
+  background:#f7f7f7; border:1px solid #ececec; border-radius:calc(6 * var(--u));
+}
+[class*="st-key-pacs_asg_cal_boxlabel_"] { font-size:calc(10 * var(--u)); color:#858585; }
+[class*="st-key-pacs_asg_cal_boxvalue_"] { font-size:calc(12 * var(--u)); font-weight:500; color:#252525; font-variant-numeric:tabular-nums; }
+/* 빠른 기간 버튼 4개: 폭 4등분, 높이 26, 고른 버튼은 검정 */
+.st-key-pacs_asg_stage .st-key-pacs_asg_cal_presets { flex-wrap:nowrap !important; gap:calc(4 * var(--u)) !important; }
+.st-key-pacs_asg_cal_presets > div { flex:1 1 0 !important; width:auto !important; min-width:0 !important; }
+[class*="st-key-pacs_asg_cal_preset_"] { width:100% !important; }
+[class*="st-key-pacs_asg_cal_preset_"] :is([data-testid="stElementContainer"], [data-testid="stButton"]) { width:100% !important; }
+.st-key-pacs_asg_cal [class*="st-key-pacs_asg_cal_preset_"] button {
+  width:100% !important; height:calc(26 * var(--u)) !important; padding:0 calc(4 * var(--u)) !important;
+  border:1px solid #e1e1e1 !important; background:#fff !important; color:#555 !important;
+  font-size:calc(11 * var(--u)) !important; font-weight:500 !important; cursor:pointer; white-space:nowrap;
+}
+.st-key-pacs_asg_cal [class*="st-key-pacs_asg_cal_preset_"] button:hover { background:#f5f5f5 !important; }
+.st-key-pacs_asg_cal [class*="st-key-pacs_asg_cal_preset_on_"] button {
+  background:#252525 !important; border-color:#252525 !important; color:#fff !important;
+}
+/* 구분선 */
+.st-key-pacs_asg_cal_rule_top, .st-key-pacs_asg_cal_rule_bottom {
+  height:1px !important; min-height:1px; flex:0 0 auto !important; overflow:hidden;
+  background:#ececec; font-size:0 !important; line-height:0 !important;
+}
+/* 월 이동: 양 끝 16×16 화살표, 가운데 12 Bold */
+.st-key-pacs_asg_stage .st-key-pacs_asg_cal_nav { flex-wrap:nowrap !important; align-items:center !important; justify-content:space-between !important; }
+.st-key-pacs_asg_cal_nav > div { flex:0 0 auto !important; width:auto !important; }
+.st-key-pacs_asg_cal_prev, .st-key-pacs_asg_cal_next,
+:is(.st-key-pacs_asg_cal_prev, .st-key-pacs_asg_cal_next, .st-key-pacs_asg_cal_close) :is([data-testid="stButton"], button) {
+  width:calc(16 * var(--u)) !important; height:calc(16 * var(--u)) !important;
+}
+.st-key-pacs_asg_cal_prev button { background-image:@ICON_MONTH_PREV@ !important; }
+.st-key-pacs_asg_cal_next button { background-image:@ICON_MONTH_NEXT@ !important; }
+.st-key-pacs_asg_cal_month { font-size:calc(12 * var(--u)); font-weight:700; color:#252525; white-space:nowrap; }
+/* 날짜 표: 요일 줄 높이 20, 날짜 칸은 폭을 7등분 × 높이 28, 줄 사이 2 */
+.st-key-pacs_asg_stage .st-key-pacs_asg_cal_grid { gap:calc(2 * var(--u)) !important; }
+.st-key-pacs_asg_stage :is(.st-key-pacs_asg_cal_weekdays, [class*="st-key-pacs_asg_cal_week_"]) { flex-wrap:nowrap !important; }
+:is(.st-key-pacs_asg_cal_weekdays, [class*="st-key-pacs_asg_cal_week_"]) > div { flex:1 1 0 !important; width:auto !important; min-width:0 !important; }
+[class*="st-key-pacs_asg_cal_wd_"] {
+  width:100% !important; height:calc(20 * var(--u)) !important; flex:0 0 auto !important; display:flex !important;
+  flex-direction:column; justify-content:center; font-size:calc(10 * var(--u)); color:#858585;
+}
+[class*="st-key-pacs_asg_cal_d_"] {
+  width:100% !important; height:calc(28 * var(--u)) !important; flex:0 0 auto !important;
+  border-radius:calc(6 * var(--u)); font-size:calc(11 * var(--u)); color:#444; font-variant-numeric:tabular-nums;
+}
+[class*="st-key-pacs_asg_cal_d_"] button { cursor:pointer; }
+[class*="st-key-pacs_asg_cal_d_in_"]:hover, [class*="st-key-pacs_asg_cal_d_out_"]:hover { background:#f5f5f5; }
+[class*="st-key-pacs_asg_cal_d_out_"] { color:#b5b5b5; }
+[class*="st-key-pacs_asg_cal_d_mid_"] { background:#f2f2f2; color:#252525; }
+[class*="st-key-pacs_asg_cal_d_sel_"] { background:#252525; color:#fff; font-weight:700; }
+/* 아래 줄: 고른 기간(11) + 적용 버튼(검정, 높이 30) */
+.st-key-pacs_asg_stage .st-key-pacs_asg_cal_foot {
+  flex-wrap:nowrap !important; align-items:center !important; justify-content:space-between !important; gap:calc(8 * var(--u)) !important;
+}
+.st-key-pacs_asg_cal_foot > div { flex:0 1 auto !important; width:auto !important; min-width:0; }
+.st-key-pacs_asg_cal_summary { font-size:calc(11 * var(--u)); color:#777; }
+.st-key-pacs_asg_cal_apply { width:auto !important; flex:0 0 auto !important; }
+.st-key-pacs_asg_cal_apply :is([data-testid="stElementContainer"], [data-testid="stButton"]) { width:auto !important; }
+.st-key-pacs_asg_cal .st-key-pacs_asg_cal_apply button {
+  width:auto !important; height:calc(30 * var(--u)) !important; padding:0 calc(14 * var(--u)) !important;
+  background:#252525 !important; color:#fff !important; font-size:calc(12 * var(--u)) !important; font-weight:500 !important; cursor:pointer;
+}
+.st-key-pacs_asg_cal .st-key-pacs_asg_cal_apply button:hover { background:#3a3a3a !important; }
+
+/* ── 검사 표: 왼쪽 32, 오른쪽은 업무 현황(384) 앞 30. 탭 42 + 머리글 39 + 줄(48씩, 스크롤) ── */
+.st-key-pacs_asg_table {
+  left:calc(32 * var(--u)); right:calc(444 * var(--u)); top:calc(328 * var(--u)); height:calc(520 * var(--u));
+  width:auto !important; background:#fff; border:1px solid #dedede; border-radius:calc(7 * var(--u)); overflow:hidden;
+}
+/* 탭 줄: 탭 78×42(글자 가운데), 고른 탭은 굵은 글자 + 아래 2px 막대. 오른쪽 끝에 배정 버튼 */
+.st-key-pacs_asg_tabbar { position:relative; flex:0 0 auto; height:calc(42 * var(--u)); }
+[class*="st-key-pacs_asg_tab_"] { position:absolute !important; top:0; width:calc(78 * var(--u)) !important; height:calc(42 * var(--u)); }
+[class*="st-key-pacs_asg_tab_"][class*="_unassigned"] { left:0; }
+[class*="st-key-pacs_asg_tab_"][class*="_assigned"]:not([class*="_unassigned"]) { left:calc(81 * var(--u)); }
+[class*="st-key-pacs_asg_tab_"] :is([data-testid="stElementContainer"], [data-testid="stButton"]) { width:100% !important; height:100% !important; }
+[class*="st-key-pacs_asg_tab_"] button {
+  width:100% !important; height:100% !important; min-height:0 !important; padding:0 !important;
+  border:0 !important; border-radius:0 !important; background:transparent !important; box-shadow:none !important; cursor:pointer;
+}
+[class*="st-key-pacs_asg_tab_"] button p {
+  font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important; color:#757575 !important; white-space:pre;
+}
+[class*="st-key-pacs_asg_tab_on_"] button p { color:#212121 !important; font-weight:700 !important; }
+[class*="st-key-pacs_asg_tab_on_"]::after {
+  content:''; position:absolute; left:calc(1 * var(--u)); right:calc(-1 * var(--u)); bottom:calc(-1 * var(--u)); height:2px; background:#292929; z-index:1;
+}
+.st-key-pacs_asg_assign {
+  position:absolute !important; right:calc(10 * var(--u)); top:calc(6 * var(--u)); width:calc(45 * var(--u)) !important; height:calc(29 * var(--u));
+}
+.st-key-pacs_asg_assign :is([data-testid="stElementContainer"], [data-testid="stButton"], [data-testid="stButton"] > div,
+  [data-testid="stTooltipIcon"], [data-testid="stTooltipHoverTarget"], button) { width:100% !important; height:100% !important; min-height:0 !important; }
+.st-key-pacs_asg_assign button {
+  padding:0 !important; border:1px solid #242424 !important; border-radius:calc(4 * var(--u)) !important; box-shadow:none !important;
+  background:#242424 !important; cursor:pointer;
+}
+.st-key-pacs_asg_assign button:hover:enabled { background:#3a3a3a !important; }
+.st-key-pacs_asg_assign button:disabled { background:#cfcfcf !important; border-color:#cfcfcf !important; cursor:not-allowed; }
+.st-key-pacs_asg_assign button p { color:#fff !important; font-size:calc(11 * var(--u)) !important; line-height:calc(17 * var(--u)) !important; font-weight:500 !important; }
+/* 칸 위치 (검사 목록과 같은 규칙): 머리줄과 내용 칸이 같은 규칙을 써서 화면 비율이 달라도 위아래가 맞는다.
+   환자명만 체크박스 옆 고정(x 53), 나머지는 표 너비의 % (Figma 1440 화면, 표 너비 760 기준) */
+.st-key-pacs_asg_thead { position:relative; flex:0 0 auto; height:calc(39 * var(--u)); background:#f8f8f8; }
+[class*="st-key-pacs_asg_th_"] { top:calc(11 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#6d6d6d; }
+.st-key-pacs_asg_th_name, [class*="st-key-pacs_asg_cname_"], [class*="st-key-pacs_asg_cmeta_"] { left:calc(53 * var(--u)); }
+.st-key-pacs_asg_th_pid, [class*="st-key-pacs_asg_cpid_"] { left:23%; }
+.st-key-pacs_asg_th_cid, [class*="st-key-pacs_asg_ccid_"] { left:37%; }
+.st-key-pacs_asg_th_exam, [class*="st-key-pacs_asg_cexam_"] { left:48%; }
+/* 등록 시간: 칸 가운데 기준으로 가운데 정렬 */
+.st-key-pacs_asg_th_time, [class*="st-key-pacs_asg_ctime_"] { left:77.1%; transform:translateX(-50%); text-align:center; }
+.st-key-pacs_asg_rows {
+  flex:0 0 auto !important; min-height:0 !important; display:block !important;
+  height:calc(437 * var(--u)) !important; max-height:none !important; overflow-y:auto !important; overflow-x:hidden; scrollbar-width:thin; scrollbar-color:#cfcfcf transparent;
+}
+/* 줄: 고를 수 있는 줄(row_N), 선택된 줄(selrow_N) */
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"]) {
+  position:relative; flex:0 0 auto; height:calc(48 * var(--u)); background:#fff; border-bottom:1px solid #ececec;
+}
+[class*="st-key-pacs_asg_row_"]:hover { background:#fafafa; }
+[class*="st-key-pacs_asg_selrow_"] { background:#eee; }
+[class*="st-key-pacs_asg_selrow_"]::before { content:''; position:absolute; left:0; top:0; width:3px; height:100%; background:#292929; z-index:1; }
+/* 체크박스 16×16 (20, 16): 선택 안 됨은 흰 칸, 선택됨은 검정 칸 + ✓ */
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"])::after {
+  content:''; position:absolute; left:calc(20 * var(--u)); top:calc(16 * var(--u)); z-index:1; pointer-events:none;
+  width:calc(16 * var(--u)); height:calc(16 * var(--u)); border:1px solid #c8c8c8; border-radius:calc(3 * var(--u)); background:#fff;
+  display:flex; align-items:center; justify-content:center; color:#fff; font-size:calc(11 * var(--u)); font-weight:700; line-height:1;
+}
+[class*="st-key-pacs_asg_selrow_"]::after { content:'✓'; background:#242424; border-color:#242424; }
+[class*="st-key-pacs_asg_cname_"] {
+  top:calc(6 * var(--u)); max-width:calc(110 * var(--u));
+  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:500; color:#292929;
+}
+[class*="st-key-pacs_asg_cmeta_"] {
+  top:calc(25 * var(--u)); max-width:calc(110 * var(--u)); font-size:calc(9 * var(--u)); line-height:calc(14 * var(--u)); color:#7a7a7a;
+}
+[class*="st-key-pacs_asg_cpid_"] {
+  top:calc(16 * var(--u)); max-width:calc(14% - 12 * var(--u));   /* 케이스 ID 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#656565;
+}
+[class*="st-key-pacs_asg_ccid_"] {
+  top:calc(16 * var(--u)); max-width:calc(11% - 12 * var(--u));   /* 검사명 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#444; font-variant-numeric:tabular-nums;
+}
+[class*="st-key-pacs_asg_cexam_"] {
+  right:calc(22.9% + 40 * var(--u)); top:calc(15 * var(--u));   /* 등록 시간 칸 앞에서 끝남 (넘치면 …) */
+  font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333;
+}
+[class*="st-key-pacs_asg_ctime_"] {
+  top:calc(15 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#666; font-variant-numeric:tabular-nums;
+}
+/* 줄 전체를 덮는 투명 선택 버튼(누르면 체크가 켜지고 꺼짐) */
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"]) [data-testid="stElementContainer"]:has([data-testid="stButton"]) {
+  position:absolute !important; inset:0; z-index:2; width:100% !important; height:100% !important;
+}
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"]) :is([data-testid="stButton"], button) {
+  width:100% !important; height:100% !important; min-height:0 !important;
+}
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"]) button {
+  padding:0 !important; border:0 !important; border-radius:0 !important; box-shadow:none !important; background:transparent !important; cursor:pointer;
+}
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"]) button p { font-size:0 !important; }
+:is([class*="st-key-pacs_asg_row_"], [class*="st-key-pacs_asg_selrow_"]) button:focus-visible { outline:2px solid #555 !important; outline-offset:-2px; }
+.st-key-pacs_asg_empty {
+  display:flex !important; align-items:center; justify-content:center; height:calc(437 * var(--u)) !important;
+  padding:0 calc(24 * var(--u)); text-align:center; white-space:normal; font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#858585;
+}
+
+/* ── 검토자 업무 현황: 384×628, 오른쪽 끝 30 ── */
+.st-key-pacs_asg_load {
+  right:calc(30 * var(--u)); top:calc(220 * var(--u)); width:calc(384 * var(--u)) !important; height:calc(628 * var(--u));
+  background:#fff; border:1px solid #ddd; border-radius:calc(6 * var(--u)); overflow:hidden;
+}
+.st-key-pacs_asg_load_title { left:calc(18 * var(--u)); top:calc(23 * var(--u)); font-size:calc(14 * var(--u)); line-height:calc(21 * var(--u)); font-weight:700; color:#333; }
+.st-key-pacs_asg_load_sub { left:calc(18 * var(--u)); top:calc(49 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#737373; }
+.st-key-pacs_asg_load_list {
+  position:absolute !important; left:calc(18 * var(--u)); right:calc(18 * var(--u)); top:calc(66 * var(--u)); height:calc(452 * var(--u));
+  width:auto !important; display:block !important; overflow-y:auto !important; overflow-x:hidden; scrollbar-width:thin; scrollbar-color:#cfcfcf transparent;
+}
+/* 검토자 한 명: 이름(y 18) · 남은 검토 건수(y 49) · 업무량 막대(y 72, 높이 4) */
+[class*="st-key-pacs_asg_rv_item_"] { position:relative; flex:0 0 auto; height:calc(74 * var(--u)); }
+[class*="st-key-pacs_asg_rv_name_"] {
+  left:0; top:calc(18 * var(--u)); max-width:100%; font-size:calc(13 * var(--u)); line-height:calc(20 * var(--u)); font-weight:700; color:#333;
+}
+[class*="st-key-pacs_asg_rv_wait_"] { left:0; top:calc(49 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#737373; }
+[class*="st-key-pacs_asg_rv_count_"] {
+  right:0; top:calc(49 * var(--u)); font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:500; color:#333;
+}
+[class*="st-key-pacs_asg_rv_count_"] strong { font-weight:500; color:#000; }
+[class*="st-key-pacs_asg_rv_bar_"] { position:absolute !important; left:0; right:0; top:calc(72 * var(--u)); width:auto !important; }
+.pacs-asg-bar { height:calc(4 * var(--u)); border-radius:2px; background:#eee; overflow:hidden; }
+.pacs-asg-bar > div { height:100%; border-radius:2px; background:#252525; }  /* 남은 검토 비율만큼 검은 막대 */
+.st-key-pacs_asg_load_empty {
+  padding-top:calc(40 * var(--u)); text-align:center; white-space:normal; font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#858585;
+}
+/* 배정 전 확인 안내: y 528, 배경 #f7f7f7, 안쪽 여백 12 */
+.st-key-pacs_asg_load_note {
+  position:absolute !important; left:calc(18 * var(--u)); right:calc(18 * var(--u)); top:calc(528 * var(--u)); width:auto !important;
+  padding:calc(12 * var(--u)) !important; gap:calc(5 * var(--u)) !important; background:#f7f7f7;
+}
+.st-key-pacs_asg_load_note_title { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); font-weight:700; color:#333; }
+.st-key-pacs_asg_load_note_body { font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); color:#737373; }
+
+/* ── 배정 창(Figma "검사 배정(재배정)"): 640 폭, 안쪽 여백 24·28, 줄 간격 20 ── */
+:is(.st-key-pacs_asg_dlg_backdrop, .st-key-pacs_asg_res_backdrop) {
+  position:fixed !important; inset:0; width:100vw !important; height:100vh !important;
+  background:rgba(37, 37, 37, 0.35); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px);
+}
+.st-key-pacs_asg_dlg_backdrop { z-index:40; }
+.st-key-pacs_asg_res_backdrop { z-index:50; }
+:is(.st-key-pacs_asg_dlg_backdrop, .st-key-pacs_asg_res_backdrop) * { width:100% !important; height:100% !important; }
+:is(.st-key-pacs_asg_dlg_backdrop, .st-key-pacs_asg_res_backdrop) button { opacity:0; cursor:default !important; }
+.st-key-pacs_asg_stage .st-key-pacs_asg_dlg {
+  position:fixed !important; z-index:41; left:50%; top:50%; transform:translate(-50%, -50%);
+  width:calc(640 * var(--u)) !important; max-width:calc(100vw - 32px) !important; max-height:calc(100vh - 32px); overflow-y:auto;
+  padding:calc(24 * var(--u)) calc(28 * var(--u)) !important; gap:calc(20 * var(--u)) !important; flex-wrap:nowrap !important;
+  background:#fff; border:1px solid #ddd; border-radius:calc(10 * var(--u)); box-shadow:0 calc(8 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.12);
+}
+.st-key-pacs_asg_dlg > div { width:100% !important; flex:0 0 auto !important; }
+.st-key-pacs_asg_stage .st-key-pacs_asg_dlg_head { flex-wrap:nowrap !important; align-items:center !important; justify-content:space-between !important; }
+.st-key-pacs_asg_dlg_head > div { flex:0 0 auto !important; width:auto !important; }
+.st-key-pacs_asg_dlg_title { font-size:calc(20 * var(--u)); line-height:calc(30 * var(--u)); font-weight:700; color:#222; white-space:nowrap; }
+.st-key-pacs_asg_dlg_close [data-testid="stButton"] { display:flex !important; }
+.st-key-pacs_asg_dlg_close button {
+  width:calc(50 * var(--u)) !important; height:calc(40 * var(--u)) !important; min-height:0 !important; padding:0 !important;
+  background:#fff !important; border:1px solid #dadada !important; border-radius:calc(5 * var(--u)) !important; box-shadow:none !important; cursor:pointer;
+}
+.st-key-pacs_asg_dlg_close button:hover { background:#f5f5f5 !important; }
+.st-key-pacs_asg_dlg_close button :is(p, span, div) { color:#333 !important; }
+.st-key-pacs_asg_dlg_close button p { font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important; font-weight:500 !important; color:#333 !important; }
+.st-key-pacs_asg_dlg_guide { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#737373; }
+/* 선택한 검사·기존 검토자 칸: 배경 #f7f7f7, 안쪽 여백 12·16, 줄 간격 8 */
+.st-key-pacs_asg_stage :is(.st-key-pacs_asg_dlg_case, .st-key-pacs_asg_dlg_prev) {
+  padding:calc(12 * var(--u)) calc(16 * var(--u)) !important; gap:calc(8 * var(--u)) !important; background:#f7f7f7;
+}
+:is(.st-key-pacs_asg_dlg_case_title, .st-key-pacs_asg_dlg_prev_title) { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); font-weight:700; color:#333; }
+.st-key-pacs_asg_stage .st-key-pacs_asg_dlg_caserow { flex-wrap:nowrap !important; gap:calc(24 * var(--u)) !important; }
+.st-key-pacs_asg_dlg_caserow > div { flex:0 1 auto !important; width:auto !important; min-width:0; }
+:is(.st-key-pacs_asg_dlg_case_name, .st-key-pacs_asg_dlg_case_exam, .st-key-pacs_asg_dlg_prev_name) {
+  font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#333; white-space:nowrap;
+}
+:is(.st-key-pacs_asg_dlg_case_name, .st-key-pacs_asg_dlg_prev_name) { font-weight:500; }
+/* 검토자 선택: 제목 13 Bold, 보기 사이 10. 보기가 많으면 이 부분만 스크롤 */
+.st-key-pacs_asg_stage .st-key-pacs_asg_dlg_pick { gap:calc(10 * var(--u)) !important; }
+.st-key-pacs_asg_dlg_pick_title { font-size:calc(13 * var(--u)); line-height:calc(20 * var(--u)); font-weight:700; color:#333; }
+.st-key-pacs_asg_stage .st-key-pacs_asg_dlg_opts {
+  gap:calc(10 * var(--u)) !important; max-height:calc(228 * var(--u)); overflow-y:auto; flex-wrap:nowrap !important;
+  scrollbar-width:thin; scrollbar-color:#cfcfcf transparent;
+}
+.st-key-pacs_asg_dlg_opts > div { flex:0 0 auto !important; }
+.st-key-pacs_asg_dlg_opts_empty { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#858585; }
+/* 검토자 보기: 높이 49, 테두리 #dbdbdb. 왼쪽 동그라미(고르면 안에 점), 이름 12 Bold, 오른쪽 업무량 12 Medium */
+[class*="st-key-pacs_asg_opt_"]:is([class*="_on_"], [class*="_off_"]) {
+  position:relative; height:calc(49 * var(--u)) !important; flex:0 0 auto !important;
+  background:#fff; border:1px solid #dbdbdb; border-radius:calc(5 * var(--u));
+}
+[class*="st-key-pacs_asg_opt_"]:is([class*="_on_"], [class*="_off_"])::before {
+  content:''; position:absolute; left:calc(14 * var(--u)); top:50%; transform:translateY(-50%); z-index:1; pointer-events:none;
+  width:calc(18 * var(--u)); height:calc(18 * var(--u)); border:1.5px solid #333; border-radius:50%; background:#fff;
+}
+[class*="st-key-pacs_asg_opt_on_"][class*="st-key-pacs_asg_opt_on_"] { border-color:#333; }
+[class*="st-key-pacs_asg_opt_on_"][class*="st-key-pacs_asg_opt_on_"]::before { background:radial-gradient(circle, #333 0 calc(4.5 * var(--u)), #fff calc(5 * var(--u))); }
+[class*="st-key-pacs_asg_opt_off_"][class*="st-key-pacs_asg_opt_off_"]:hover { background:#fafafa; }
+[class*="st-key-pacs_asg_opt_who_"], [class*="st-key-pacs_asg_opt_count_"] {
+  position:absolute !important; top:50%; transform:translateY(-50%); width:auto !important; white-space:nowrap;
+  font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#333;
+}
+/* 이름(넘치면 …) 바로 옆에 "현재 담당" 표시(재배정 창의 기존 검토자) */
+.st-key-pacs_asg_stage [class*="st-key-pacs_asg_opt_who_"] {
+  left:calc(44 * var(--u)); right:calc(100 * var(--u)); flex-wrap:nowrap !important; align-items:center !important; gap:calc(8 * var(--u)) !important;
+}
+[class*="st-key-pacs_asg_opt_who_"] > div { width:auto !important; min-width:0; flex:0 1 auto !important; }
+[class*="st-key-pacs_asg_opt_who_"] > div:has([class*="st-key-pacs_asg_opt_tag_"]) { flex:0 0 auto !important; }
+[class*="st-key-pacs_asg_opt_name_"] { font-weight:700; overflow:hidden; }
+[class*="st-key-pacs_asg_opt_name_"] p { overflow:hidden; text-overflow:ellipsis; }
+[class*="st-key-pacs_asg_opt_tag_"] {
+  padding:calc(1 * var(--u)) calc(7 * var(--u)) !important; border:1px solid #cfcfcf; border-radius:calc(9 * var(--u)); background:#f5f5f5;
+  font-size:calc(10 * var(--u)); line-height:calc(15 * var(--u)); font-weight:500; color:#555;
+}
+[class*="st-key-pacs_asg_opt_count_"] { right:calc(14 * var(--u)); font-weight:500; }
+:is([class*="st-key-pacs_asg_opt_on_"], [class*="st-key-pacs_asg_opt_off_"]) [data-testid="stElementContainer"]:has([data-testid="stButton"]) {
+  position:absolute !important; inset:0; z-index:2; width:100% !important; height:100% !important;
+}
+:is([class*="st-key-pacs_asg_opt_on_"], [class*="st-key-pacs_asg_opt_off_"]) :is([data-testid="stButton"], button) {
+  width:100% !important; height:100% !important; min-height:0 !important;
+}
+:is([class*="st-key-pacs_asg_opt_on_"], [class*="st-key-pacs_asg_opt_off_"]) button {
+  padding:0 !important; border:0 !important; border-radius:calc(5 * var(--u)) !important; box-shadow:none !important; background:transparent !important; cursor:pointer;
+}
+:is([class*="st-key-pacs_asg_opt_on_"], [class*="st-key-pacs_asg_opt_off_"]) button p { font-size:0 !important; }
+/* 아래 버튼: 오른쪽 정렬, 높이 40, 사이 8 */
+.st-key-pacs_asg_stage :is(.st-key-pacs_asg_dlg_actions, .st-key-pacs_asg_res_actions) {
+  flex-wrap:nowrap !important; justify-content:flex-end !important; gap:calc(8 * var(--u)) !important;
+}
+:is(.st-key-pacs_asg_dlg_actions, .st-key-pacs_asg_res_actions) > div { flex:0 0 auto !important; width:auto !important; }
+:is(.st-key-pacs_asg_dlg_cancel, .st-key-pacs_asg_dlg_submit, .st-key-pacs_asg_res_ok) [data-testid="stButton"] { display:flex !important; }
+:is(.st-key-pacs_asg_dlg_cancel, .st-key-pacs_asg_dlg_submit) button {
+  height:calc(40 * var(--u)) !important; padding:0 calc(18 * var(--u)) !important;
+}
+:is(.st-key-pacs_asg_dlg_cancel, .st-key-pacs_asg_dlg_submit, .st-key-pacs_asg_res_ok) button {
+  width:auto !important; min-height:0 !important; border-radius:calc(5 * var(--u)) !important; box-shadow:none !important;
+  cursor:pointer; white-space:nowrap; font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important;
+}
+:is(.st-key-pacs_asg_dlg_cancel, .st-key-pacs_asg_dlg_submit, .st-key-pacs_asg_res_ok) button p {
+  font-size:calc(12 * var(--u)) !important; line-height:calc(18 * var(--u)) !important; font-weight:500 !important;
+}
+.st-key-pacs_asg_dlg_cancel button { background:#fff !important; border:1px solid #dadada !important; color:#333 !important; }
+.st-key-pacs_asg_dlg_cancel button:hover { background:#f5f5f5 !important; }
+:is(.st-key-pacs_asg_dlg_submit, .st-key-pacs_asg_res_ok) button { background:#242424 !important; border:1px solid #242424 !important; color:#fff !important; }
+:is(.st-key-pacs_asg_dlg_submit, .st-key-pacs_asg_res_ok) button:hover:enabled { background:#3a3a3a !important; }
+.st-key-pacs_asg_dlg_submit button:disabled { background:#cfcfcf !important; border-color:#cfcfcf !important; cursor:not-allowed; }
+
+/* ── 결과 안내 창(Figma "배정 완료 안내", "배정 실패 안내"): 400 폭, 안쪽 여백 28, 줄 간격 14 ── */
+.st-key-pacs_asg_stage :is(.st-key-pacs_asg_res_done, .st-key-pacs_asg_res_fail) {
+  position:fixed !important; z-index:51; left:50%; top:50%; transform:translate(-50%, -50%);
+  width:calc(400 * var(--u)) !important; max-width:calc(100vw - 32px) !important;
+  padding:calc(28 * var(--u)) !important; gap:calc(14 * var(--u)) !important;
+  background:#fff; border:1px solid #ddd; border-radius:calc(8 * var(--u)); box-shadow:0 calc(8 * var(--u)) calc(24 * var(--u)) rgba(0, 0, 0, 0.12);
+}
+:is(.st-key-pacs_asg_res_done, .st-key-pacs_asg_res_fail) > div { width:100% !important; }
+.st-key-pacs_asg_res_title { font-size:calc(19 * var(--u)); line-height:calc(29 * var(--u)); font-weight:700; color:#333; }
+.st-key-pacs_asg_res_message { font-size:calc(12 * var(--u)); line-height:calc(18 * var(--u)); color:#666; }
+.st-key-pacs_asg_res_detail { font-size:calc(11 * var(--u)); line-height:calc(17 * var(--u)); color:#737373; }
+.st-key-pacs_asg_res_ok button { height:calc(38 * var(--u)) !important; padding:0 calc(16 * var(--u)) !important; }
+
+/* 가운데 창은 상단 바 아래 영역의 가운데에 두고, 상단 바에 가려지지 않게 높이를 제한한다 */
+.st-key-pacs_asg_stage :is(.st-key-pacs_asg_dlg, .st-key-pacs_asg_res_done, .st-key-pacs_asg_res_fail) {
+  top:calc(50% + 32 * var(--u)) !important; max-height:calc(100vh - 64 * var(--u) - 32px) !important; overflow-y:auto;
+}
+</style>
+"""
+
+_STYLE = (
+    _STYLE.replace("@ICON_SEARCH_FIELD@", widgets.css_icon(widgets.ICON_SEARCH_FIELD))
+    .replace("@ICON_CALENDAR@", widgets.css_icon(widgets.ICON_CALENDAR))
+    .replace("@ICON_SEARCH_BUTTON@", widgets.css_icon(widgets.ICON_SEARCH_BUTTON))
+    .replace("@ICON_CLOSE@", widgets.css_icon(widgets.ICON_CLOSE))
+    .replace("@ICON_MONTH_PREV@", widgets.css_icon(widgets.ICON_MONTH_PREV))
+    .replace("@ICON_MONTH_NEXT@", widgets.css_icon(widgets.ICON_MONTH_NEXT))
+)
+
+
+# ── 이벤트 처리 (버튼 콜백) ──────────────────────────────────────────────────
+
+def _current_tab() -> str:
+    tab = st.session_state.get(_TAB_KEY)
+    return tab if tab in TAB_STATUS else TAB_UNASSIGNED
+
+
+def _selected() -> str | None:
+    return st.session_state.get(_SELECTED_KEY)
+
+
+def _switch_tab(tab: str) -> None:
+    """탭을 바꾸면 체크를 지운다."""
+    if tab != _current_tab():
+        st.session_state[_TAB_KEY] = tab
+        st.session_state.pop(_SELECTED_KEY, None)
+
+
+def _toggle(case_id: str) -> None:
+    """줄을 누르면 그 검사만 체크 (다시 누르면 해제)."""
+    if _selected() == case_id:
+        st.session_state.pop(_SELECTED_KEY, None)
+    else:
+        st.session_state[_SELECTED_KEY] = case_id
+
+
+def _clear_dialog() -> None:
+    for key in (_DIALOG_KEY, _PICK_KEY):
+        st.session_state.pop(key, None)
+
+
+def _on_assign() -> None:
+    """배정 버튼: 체크한 검사의 배정 창을 연다."""
+    case_id = _selected()
+    if not case_id:
+        return
+    _cal_close()
+    _clear_dialog()
+    st.session_state[_DIALOG_KEY] = AssignTarget(case_id=case_id, reassign=_current_tab() == TAB_ASSIGNED)
+
+
+def _pick_reviewer(uid: str) -> None:
+    st.session_state[_PICK_KEY] = uid
+
+
+def _close_assign() -> None:
+    """배정 창을 저장 없이 닫는다."""
+    _clear_dialog()
+
+
+def _show_result(ok: bool, reassign: bool, lines: tuple[str, str]) -> None:
+    st.session_state[_RESULT_KEY] = AssignResult(ok=ok, reassign=reassign, lines=lines)
+
+
+def _close_result() -> None:
+    st.session_state.pop(_RESULT_KEY, None)
+
+
+def _on_assign_submit() -> None:
+    """배정하기: 서비스로 저장한 뒤 결과 안내 창을 띄운다."""
+    state = st.session_state
+    target = state.get(_DIALOG_KEY)
+    user = state.get(_USER_KEY)
+    reviewer_uid = state.get(_PICK_KEY)
+    if not isinstance(target, AssignTarget) or not isinstance(user, CurrentUser) or not reviewer_uid:
+        return
+    reassign = target.reassign
+    rows, _ = search_exams(user)
+    exam = next((e for e in rows if e.case_id == target.case_id), None)
+    if exam is None:
+        _clear_dialog()
+        state.pop(_SELECTED_KEY, None)
+        _show_result(False, reassign, FAIL_CASE_CHANGED)
+        return
+    previous_uid = exam.assignee_uid or None
+    if reassign and reviewer_uid == previous_uid:
+        _show_result(False, reassign, FAIL_SAME_REVIEWER)
+        return
+
+    from src.services import review as review_service
+
+    retry_pending_history(user)  # 남겨 둔 이력 먼저 다시 저장
+    lines = DONE_LINES[reassign]
+    try:
+        # 권한·상태·기존 담당자 확인과 저장은 서비스가 한다
+        review_service.assign_reviewer(user.uid, target.case_id, reviewer_uid, previous_uid)
+    except review_service.HistoryNotSavedError as error:
+        _keep_pending(error.history)  # 담당자는 바뀌었으므로 완료로 안내
+        lines = DONE_HISTORY_PENDING
+    except ConflictError as error:  # 그사이 상태·담당자가 바뀜
+        _fail_assign(reassign, (str(error), FAIL_CASE_CHANGED[1]))
+        return
+    except AppError as error:
+        _fail_assign(reassign, (str(error) or FAIL_SAVE[0], FAIL_SAVE[1]))
+        return
+    except Exception:
+        _logger.exception("배정 저장 실패")
+        _fail_assign(reassign, FAIL_SAVE)
+        return
+    _clear_dialog()
+    state.pop(_SELECTED_KEY, None)
+    exam_list.refresh_exams()
+    refresh_reviewers()
+    _show_result(True, reassign, lines)
+
+
+def _fail_assign(reassign: bool, lines: tuple[str, str]) -> None:
+    """배정 창을 닫고 실패 안내를 띄운다. 실제로는 저장됐을 수 있어 목록을 새로 불러온다."""
+    _clear_dialog()
+    exam_list.refresh_exams()
+    _show_result(False, reassign, lines)
+
+
+def _pending_dates() -> tuple[date | None, date | None]:
+    """검색 전 등록일 칸의 기간 (없으면 적용된 기간). 전체 기간이면 (None, None)."""
+    dates = st.session_state.get(_DATES_KEY)
+    if dates:
+        return dates
+    applied = st.session_state.get(_APPLIED_KEY) or default_filter()
+    return applied.start, applied.end
+
+
+def _on_search() -> None:
+    """검색어와 등록일 기간을 적용하고 체크를 지운다."""
+    _cal_close()
+    start, end = _pending_dates()
+    if start is not None and end is not None and start > end:
+        start, end = end, start
+    query = str(st.session_state.get(_QUERY_KEY) or "").strip()
+    st.session_state[_APPLIED_KEY] = AssignFilter(query, start, end)
+    st.session_state.pop(_SELECTED_KEY, None)
+    exam_list.refresh_exams()
+    refresh_reviewers()
+
+
+# 등록일 달력
+
+def _cal_toggle() -> None:
+    state = st.session_state
+    if state.get(_CAL_OPEN_KEY):
+        _cal_close()
+        return
+    start, end = _pending_dates()
+    state[_CAL_OPEN_KEY] = True
+    state[_CAL_DRAFT_KEY] = (start, end)
+    state[_CAL_MONTH_KEY] = widgets.month_start(end or widgets.today())
+
+
+def _cal_close() -> None:
+    for key in (_CAL_OPEN_KEY, _CAL_DRAFT_KEY, _CAL_MONTH_KEY):
+        st.session_state.pop(key, None)
+
+
+def _cal_pick(day: date) -> None:
+    """첫 번째 누른 날은 시작일, 두 번째는 종료일."""
+    state = st.session_state
+    start, end = state.get(_CAL_DRAFT_KEY) or (None, None)
+    if start is None or end is not None:
+        state[_CAL_DRAFT_KEY] = (day, None)
+    elif day < start:
+        state[_CAL_DRAFT_KEY] = (day, start)
+    else:
+        state[_CAL_DRAFT_KEY] = (start, day)
+    if widgets.month_start(day) != state.get(_CAL_MONTH_KEY):
+        state[_CAL_MONTH_KEY] = widgets.month_start(day)
+
+
+def _cal_preset(days: int | None) -> None:
+    """빠른 기간 버튼. days가 None이면 전체 기간."""
+    st.session_state[_CAL_DRAFT_KEY] = (None, None) if days is None else widgets.preset_range(days)
+    st.session_state[_CAL_MONTH_KEY] = widgets.month_start(widgets.today())
+
+
+def _cal_move(step: int) -> None:
+    state = st.session_state
+    state[_CAL_MONTH_KEY] = widgets.shift_month(state.get(_CAL_MONTH_KEY) or widgets.month_start(widgets.today()), step)
+
+
+def _cal_apply() -> None:
+    """고른 기간을 등록일 칸에 넣고 달력을 닫는다. 날짜가 없으면 전체 기간."""
+    draft = st.session_state.get(_CAL_DRAFT_KEY)
+    if draft:
+        start, end = draft
+        st.session_state[_DATES_KEY] = (start, end or start) if start else (None, None)
+    _cal_close()
+
+
+# ── 화면 그리기 ──────────────────────────────────────────────────────────────
+
+_text = widgets.text
+
+
+def _render_title() -> None:
+    with st.container(key="pacs_asg_title"):
+        with st.container(key="pacs_asg_title_text"):
+            st.title("검토 배정", anchor=False)
+        _text("pacs_asg_subtitle", "검토자 업무 현황을 확인하고 검사에 검토 담당자를 배정하세요.")
+
+
+def _render_stats(exams: list[ExamRecord]) -> None:
+    counts = {status: sum(1 for e in exams if e.status == status) for status in exam_list.STATUS_OPTIONS}
+    cards = [
+        ("total", "전체 검사", len(exams), "접수된 검사", False),
+        ("unassigned", STATUS_UNASSIGNED, counts[STATUS_UNASSIGNED], "배정 대기 중", True),
+        ("assigned", STATUS_ASSIGNED, counts[STATUS_ASSIGNED], "검토 대기 중", True),
+        ("reviewing", STATUS_REVIEWING, counts[STATUS_REVIEWING], "진행 중", True),
+        ("done", STATUS_DONE, counts[STATUS_DONE], "", False),
+    ]
+    with st.container(key="pacs_asg_stats", horizontal=True):
+        for name, label, value, note, accent in cards:
+            with st.container(key=f"pacs_asg_stat_card_{'accent_' if accent else ''}{name}"):
+                _text(f"pacs_asg_stat_label_{name}", label)
+                _text(f"pacs_asg_stat_value_{name}", value)
+                if note:
+                    _text(f"pacs_asg_stat_note_{name}", note)
+
+
+def _render_calendar() -> None:
+    """등록일 기간 선택 달력."""
+    state = st.session_state
+    start, end = state.get(_CAL_DRAFT_KEY) or _pending_dates()
+    month = state.get(_CAL_MONTH_KEY) or widgets.month_start(end or start or widgets.today())
+    last = end or start
+
+    st.button("달력 닫기", key="pacs_asg_cal_backdrop", on_click=_cal_close)
+    with st.container(key="pacs_asg_cal"):
+        with st.container(key="pacs_asg_cal_head", horizontal=True):
+            _text("pacs_asg_cal_title", "등록일 선택")
+            st.button("달력 닫기", key="pacs_asg_cal_close", on_click=_cal_close)
+        with st.container(key="pacs_asg_cal_range", horizontal=True):
+            for name, label, value in (("start", "시작일", start), ("end", "종료일", end)):
+                with st.container(key=f"pacs_asg_cal_box_{name}"):
+                    _text(f"pacs_asg_cal_boxlabel_{name}", label)
+                    _text(f"pacs_asg_cal_boxvalue_{name}", f"{value:%Y.%m.%d}" if value else "-")
+        with st.container(key="pacs_asg_cal_presets", horizontal=True):
+            for name, label, days in CALENDAR_PRESETS:
+                active = start is None if days is None else (start, end) == widgets.preset_range(days)
+                with st.container(key=f"pacs_asg_cal_preset_{'on' if active else 'off'}_{name}"):
+                    st.button(label, key=f"pacs_asg_cal_presetbtn_{name}", on_click=_cal_preset, args=(days,))
+        _text("pacs_asg_cal_rule_top", " ")
+        with st.container(key="pacs_asg_cal_nav", horizontal=True):
+            st.button("이전 달", key="pacs_asg_cal_prev", on_click=_cal_move, args=(-1,))
+            _text("pacs_asg_cal_month", f"{month.year}년 {month.month}월", align="center")
+            st.button("다음 달", key="pacs_asg_cal_next", on_click=_cal_move, args=(1,))
+        with st.container(key="pacs_asg_cal_grid"):
+            with st.container(key="pacs_asg_cal_weekdays", horizontal=True):
+                for index, label in enumerate(WEEKDAY_LABELS):
+                    _text(f"pacs_asg_cal_wd_{index}", label, align="center")
+            for week_index, week in enumerate(widgets.calendar_weeks(month)):
+                with st.container(key=f"pacs_asg_cal_week_{week_index}", horizontal=True):
+                    for day in week:
+                        if day in (start, end):
+                            kind = "sel"
+                        elif end is not None and start < day < end:
+                            kind = "mid"
+                        elif day.month != month.month:
+                            kind = "out"
+                        else:
+                            kind = "in"
+                        with st.container(key=f"pacs_asg_cal_d_{kind}_{day:%Y%m%d}"):
+                            st.button(str(day.day), key=f"pacs_asg_cal_pick_{day:%Y%m%d}", on_click=_cal_pick, args=(day,))
+        _text("pacs_asg_cal_rule_bottom", " ")
+        with st.container(key="pacs_asg_cal_foot", horizontal=True):
+            if start is None:
+                summary = f"{widgets.ALL_DATES_LABEL} 선택"
+            elif end is None or end == start:
+                summary = f"{start:%Y.%m.%d} 선택"
+            else:
+                summary = f"{start:%Y.%m.%d} – {last:%Y.%m.%d} 선택 · {(last - start).days + 1}일"
+            _text("pacs_asg_cal_summary", summary)
+            st.button("적용", key="pacs_asg_cal_apply", on_click=_cal_apply)
+
+
+def _render_filters() -> None:
+    is_calendar_open = bool(st.session_state.get(_CAL_OPEN_KEY))
+    start, end = _pending_dates()
+    with st.container(key="pacs_asg_filters", horizontal=True):
+        with st.container(key="pacs_asg_field_query"):
+            _text("pacs_asg_label_query", "환자 검색")
+            st.text_input(
+                "환자 검색", key=_QUERY_KEY, placeholder="환자명, 환자 ID, 케이스 ID 검색",
+                max_chars=64, label_visibility="collapsed",
+            )
+        with st.container(key="pacs_asg_field_dates"):
+            _text("pacs_asg_label_dates", "등록일")
+            with st.container(key=f"pacs_asg_dates_box_{'open' if is_calendar_open else 'closed'}"):
+                st.button(
+                    widgets.md(widgets.period_text(start, end, "  –  ")),
+                    key="pacs_asg_dates_button", width="stretch", on_click=_cal_toggle,
+                )
+            if is_calendar_open:
+                _render_calendar()
+        with st.container(key="pacs_asg_field_search"):
+            st.button("검색", key="pacs_asg_search_button", width="stretch", on_click=_on_search)
+
+
+def _render_row(index: int, exam: ExamRecord, checked: bool) -> None:
+    """검사 한 줄. 누르면 체크된다."""
+    with st.container(key=f"pacs_asg_{'selrow' if checked else 'row'}_{index}"):
+        _text(f"pacs_asg_cname_{index}", exam.patient_name)
+        _text(f"pacs_asg_cmeta_{index}", exam_list.patient_meta(exam))
+        _text(f"pacs_asg_cpid_{index}", exam.patient_id)
+        _text(f"pacs_asg_ccid_{index}", exam.case_id)
+        _text(f"pacs_asg_cexam_{index}", exam.exam_name)
+        _text(f"pacs_asg_ctime_{index}", exam.registered_at.astimezone(KST).strftime("%m.%d %H:%M"), align="center")
+        st.button(
+            f"{exam.patient_name} 검사 {'선택 해제' if checked else '선택'}",
+            key=f"pacs_asg_pick_{index}_{exam.case_id}", width="stretch", on_click=_toggle, args=(exam.case_id,),
+        )
+
+
+def _render_table(tabs: dict[str, list[ExamRecord]], tab: str, selected: str | None, load_failed: bool) -> None:
+    rows = tabs[tab]
+    with st.container(key="pacs_asg_table"):
+        with st.container(key="pacs_asg_tabbar"):
+            for name in (TAB_UNASSIGNED, TAB_ASSIGNED):
+                with st.container(key=f"pacs_asg_tab_{'on' if name == tab else 'off'}_{name}"):
+                    st.button(
+                        f"{TAB_STATUS[name]}  {len(tabs[name])}", key=f"pacs_asg_tabbtn_{name}",
+                        on_click=_switch_tab, args=(name,),
+                    )
+            with st.container(key="pacs_asg_assign"):  # 체크가 없으면 꺼짐
+                st.button(
+                    "배정", key="pacs_asg_assign_button", width="stretch",
+                    disabled=not selected, on_click=_on_assign,
+                )
+        with st.container(key="pacs_asg_thead"):
+            for name, label in (
+                ("name", "환자명"), ("pid", "환자 ID"), ("cid", "케이스 ID"), ("exam", "검사명"), ("time", "등록 시간 ↓"),
+            ):
+                _text(f"pacs_asg_th_{name}", label, align="center" if name == "time" else "left")
+        with st.container(key="pacs_asg_rows"):
+            if load_failed or not rows:
+                message = exam_list.MSG_LOAD_FAILED if load_failed else (MSG_NO_UNASSIGNED if tab == TAB_UNASSIGNED else MSG_NO_ASSIGNED)
+                _text("pacs_asg_empty", message, align="center")
+                return
+            for index, exam in enumerate(rows):
+                _render_row(index, exam, exam.case_id == selected)
+
+
+def _render_workload(loads: list[ReviewerLoad], failed: bool) -> None:
+    with st.container(key="pacs_asg_load"):
+        _text("pacs_asg_load_title", "검토자 업무 현황")
+        _text("pacs_asg_load_sub", "남은 검토(배정 완료 + 검토 중) / 배정된 전체 검사")
+        with st.container(key="pacs_asg_load_list"):
+            if failed or not loads:
+                _text("pacs_asg_load_empty", MSG_REVIEWERS_FAILED if failed else MSG_NO_REVIEWERS, align="center")
+            for index, load in enumerate(loads):
+                with st.container(key=f"pacs_asg_rv_item_{index}"):
+                    _text(f"pacs_asg_rv_name_{index}", load.name)
+                    _text(f"pacs_asg_rv_wait_{index}", "남은 검토")
+                    with st.container(key=f"pacs_asg_rv_count_{index}"):
+                        st.markdown(f"**{load.pending}** / {load.total}건")
+                    with st.container(key=f"pacs_asg_rv_bar_{index}"):
+                        # 막대 길이 = 남은 검토 / 배정된 전체
+                        st.markdown(
+                            f'<div class="pacs-asg-bar"><div style="width:{round(load.ratio * 100, 1)}%"></div></div>',
+                            unsafe_allow_html=True,
+                        )
+        with st.container(key="pacs_asg_load_note"):
+            _text("pacs_asg_load_note_title", "배정 전 확인")
+            _text("pacs_asg_load_note_body", "현재 검토자의 업무량을 확인하고,\n검사를 배정하세요.")
+
+
+def _reviewer_name(uid: str, loads: list[ReviewerLoad]) -> str:
+    return next((load.name for load in loads if load.uid == uid), uid) or "-"
+
+
+def _render_assign(target: AssignTarget, exam: ExamRecord, loads: list[ReviewerLoad], reviewers_failed: bool) -> None:
+    """배정 창. 검토자를 골라야 배정하기가 켜진다."""
+    picked = st.session_state.get(_PICK_KEY)
+    st.button("배정 창 닫기", key="pacs_asg_dlg_backdrop", on_click=_close_assign)
+    with st.container(key="pacs_asg_dlg"):
+        with st.container(key="pacs_asg_dlg_head", horizontal=True):
+            _text("pacs_asg_dlg_title", ASSIGN_TITLES[target.reassign])
+            with st.container(key="pacs_asg_dlg_close"):
+                st.button("×", key="pacs_asg_dlg_close_button", on_click=_close_assign)
+        _text("pacs_asg_dlg_guide", ASSIGN_GUIDE)
+        with st.container(key="pacs_asg_dlg_case"):
+            _text("pacs_asg_dlg_case_title", "선택한 검사 1건")
+            with st.container(key="pacs_asg_dlg_caserow", horizontal=True):
+                _text("pacs_asg_dlg_case_name", exam.patient_name)
+                _text("pacs_asg_dlg_case_exam", exam.exam_name or "-")
+        if target.reassign:
+            with st.container(key="pacs_asg_dlg_prev"):
+                _text("pacs_asg_dlg_prev_title", "기존 검토자")
+                _text("pacs_asg_dlg_prev_name", _reviewer_name(exam.assignee_uid or "", loads))
+        with st.container(key="pacs_asg_dlg_pick"):
+            _text("pacs_asg_dlg_pick_title", "검토자 선택 *")
+            with st.container(key="pacs_asg_dlg_opts"):
+                if not loads:
+                    _text("pacs_asg_dlg_opts_empty", MSG_REVIEWERS_FAILED if reviewers_failed else MSG_NO_REVIEWERS)
+                for index, load in enumerate(loads):
+                    with st.container(key=f"pacs_asg_opt_{'on' if load.uid == picked else 'off'}_{index}"):
+                        with st.container(key=f"pacs_asg_opt_who_{index}", horizontal=True):
+                            _text(f"pacs_asg_opt_name_{index}", load.name)
+                            if target.reassign and load.uid == exam.assignee_uid:
+                                _text(f"pacs_asg_opt_tag_{index}", CURRENT_REVIEWER_TAG)
+                        _text(f"pacs_asg_opt_count_{index}", f"{load.pending} / {load.total}건")
+                        st.button(
+                            f"{load.name} 선택", key=f"pacs_asg_optbtn_{index}_{load.uid}",
+                            width="stretch", on_click=_pick_reviewer, args=(load.uid,),
+                        )
+        with st.container(key="pacs_asg_dlg_actions", horizontal=True):
+            st.button("취소", key="pacs_asg_dlg_cancel", on_click=_close_assign)
+            st.button(
+                "배정하기", key="pacs_asg_dlg_submit",
+                disabled=not any(load.uid == picked for load in loads), on_click=_on_assign_submit,
+            )
+
+
+def _render_result(result: AssignResult) -> None:
+    """배정 결과 안내 창."""
+    title = (DONE_TITLES if result.ok else FAIL_TITLES)[result.reassign]
+    message, detail = result.lines
+    st.button("안내 닫기", key="pacs_asg_res_backdrop", on_click=_close_result)
+    with st.container(key=f"pacs_asg_res_{'done' if result.ok else 'fail'}"):
+        _text("pacs_asg_res_title", title)
+        _text("pacs_asg_res_message", message)
+        _text("pacs_asg_res_detail", detail)
+        with st.container(key="pacs_asg_res_actions", horizontal=True):
+            st.button("확인", key="pacs_asg_res_ok", on_click=_close_result)
+
+
+def render(user: CurrentUser) -> None:
+    """검토 배정 화면 본문을 그린다."""
+    from src.services.review import can_assign
+
+    # 메뉴를 숨겨도 직접 들어온 경우를 막는다 (저장할 때는 서비스가 다시 확인)
+    if not can_assign(user.uid):
+        reset_state()
+        st.error(MSG_NEED_ADMIN)
+        return
+
+    st.html(_STYLE)
+    state = st.session_state
+    state[_USER_KEY] = user
+
+    exams, _ = exam_list.get_exams(user)  # 상태 카드·업무 현황: 최근 검사 전체
+    reviewers, reviewers_failed = _get_reviewers(user)
+    rows, search_failed = search_exams(user)  # 탭 표: 검색 결과
+    tabs = split_by_tab(rows)
+    tab = _current_tab()
+
+    # 탭에서 사라진 검사는 체크 해제
+    selected = _selected()
+    if selected and selected not in {e.case_id for e in tabs[tab]}:
+        state.pop(_SELECTED_KEY, None)
+        selected = None
+    loads = reviewer_workload(reviewers, exams)
+    # 배정 창: 검사가 목록에 있을 때만
+    target = state.get(_DIALOG_KEY)
+    target_exam = None
+    if isinstance(target, AssignTarget):
+        target_exam = next((e for e in rows if e.case_id == target.case_id), None)
+        if target_exam is None:
+            _clear_dialog()
+            target = None
+
+    with st.container(key="pacs_asg_stage"):
+        with st.container(key="pacs_asg_main"):
+            _render_title()
+            _render_stats(exams)
+            _render_filters()
+            _render_table(tabs, tab, selected, search_failed)
+            _render_workload(loads, reviewers_failed)
+        if target is not None and target_exam is not None:
+            _render_assign(target, target_exam, loads, reviewers_failed)
+        result = state.get(_RESULT_KEY)
+        if isinstance(result, AssignResult):
+            _render_result(result)
