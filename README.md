@@ -13,11 +13,13 @@ PACS Lab은 공개 의료영상과 모의 환자 데이터를 활용해 검사 �
 
 아래 계정으로 로그인해 역할별 기능을 확인할 수 있습니다.
 
-| 역할 | 아이디 | 비밀번호 |
-|---|---|---|
-| 등록 담당자 | `registration@pacs.lab` | `qwer1234` |
-| 운영 담당자 | `taskmanager@pacs.lab` | `qwer1234` |
-| 검토 담당자 | `reviewer@pacs.lab` | `qwer1234` |
+| 역할 | 아이디 |
+|---|---|
+| 등록 담당자 | `registration@pacs.lab` |
+| 운영 담당자 | `taskmanager@pacs.lab` |
+| 검토 담당자 | `reviewer@pacs.lab` |
+
+시연 계정의 비밀번호는 보고서에만 기재했습니다.
 
 ## 주요 기능
 
