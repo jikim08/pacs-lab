@@ -1,24 +1,9 @@
 # 의료영상 처리 및 검토 업무 관리 시스템
 
-## Firestore DB 설계서 v1.3 — `src/models.py` 기준 정합화
+## Firestore DB 설계서 v2.0
 
-### 0. v1.3 변경 사항 (2026-11-19)
-
-v1.2 설계와 이미 작성된 코드(`src/models.py`)가 다른 부분을 **코드 기준으로 맞추었다.** 관련 논의: GitHub Issue #10
-
-| 항목 | v1.2 | v1.3 |
-| --- | --- | --- |
-| 케이스 상태값 | `REGISTERED` / `ASSIGNED` / `IN_REVIEW` / `COMPLETED` | `검토 대기` / `검토 중` / `검토 완료` |
-| 담당자 배정 표시 | `ASSIGNED` 상태값 | 상태값 없음. `case_assignees`의 `assigned_{case_id}` 문서 존재 여부로 판단 |
-| 케이스 검사 정보 | `exam_at` | `exam_info`(부가 정보) 필드 추가, `exam_at` 유지 |
-| 환자 성별 | `gender` | `sex` |
-| 처리 상태값 | `PROCESSING` | `RUNNING` |
-| 파일 종류 | `ORIGINAL` / `PROCESSED` | `ORIGINAL` / `RESULT` |
-| `files` 필드 | `file_kind` + `metadata` Map + `roi_analyses` Array | 평평한 필드(`kind`, `original_name`, `content_type`, `size_bytes`, `uploaded_by` 등) |
-| ROI 분석 기록 | `files.roi_analyses` | `processing_results`의 `roi`·`statistics` |
-| 사용자 역할 | `ADMIN` / `REVIEWER` | `REGISTRAR` 추가 정의(권한 규칙 미정) |
-| 파일 저장소 | Firebase Storage | 1단계 로컬 `data/storage/` → 2단계 Firebase Storage |
-| 환자·진료과 Repository | `case.py`, `user.py` | `patient.py`, `department.py` |
+> 개정일: 2026-12-06
+> 기준: `main` 최신 구현(`ccfa920`, PR #54 머지 시점)의 `src/models.py`와 `src/repositories/`. 이후 변경 사항은 추가로 반영한다.
 
 ---
 
@@ -28,70 +13,66 @@ v1.2 설계와 이미 작성된 코드(`src/models.py`)가 다른 부분을 **�
 
 | 시스템 | 역할 |
 | --- | --- |
-| Firebase Authentication | 로그인 및 사용자 인증 |
-| Cloud Firestore | 사용자, 케이스, 영상처리 결과, 검토 기록 저장 |
-| 파일 저장소 | 원본 및 처리 결과 이미지 파일 저장 (1단계: 로컬 `data/storage/`, 2단계: Firebase Storage) |
+| Firebase Authentication | 로그인, 사용자 인증(UID 발급) |
+| Cloud Firestore | 사용자·환자·케이스·배정·검토 기록·변경 이력·처리 결과·파일 메타데이터 저장 |
+| 파일 저장소 | 원본·처리 결과 영상 파일 저장. `repositories/file_storage.py`로만 접근 |
 
-**파일 저장소 단계별 계획**
+**설계 원칙**
 
-| 단계 | 저장 위치 | 시점 |
-| --- | --- | --- |
-| 1단계 | `FILE_STORAGE_ROOT`(기본값 `data/storage/`) 아래 로컬 파일 | 현재 ~ 주요 기능 구현 완료 |
-| 2단계 | Firebase Storage | 주요 기능 구현 후 전환 |
-
-- 저장소 접근은 `repositories/file_storage.py`의 `save_file`·`read_file`·`delete_file`로만 수행한다.
-- 2단계 전환 시 `file_storage.py` 내부만 교체하고 함수 시그니처와 `storage_path` 형식은 유지한다.
-- `data/storage/`는 Git에 커밋하지 않는다(`.gitignore` 등록).
-
-**기본 설계 원칙**
-
-1. Firestore 최상위 컬렉션은 8개로 유지한다.
-2. 새로운 컬렉션이나 서브컬렉션을 추가하지 않는다.
-3. 기존 관계형 DB의 참조 관계는 문서 ID 필드로 표현한다.
-4. 검토 기록은 `cases.review_records` Array로, ROI 분석 결과는 `processing_results`의 Map 필드로 관리한다.
-5. 데이터 읽기·쓰기는 기존 Repository 구조에서 수행한다.
-6. 참조 무결성과 사용자 권한 검사는 Service에서 처리한다.
-7. 필드 이름과 값은 `src/models.py`의 정의를 따른다.
+1. 이미지 바이너리는 Firestore에 저장하지 않고, 저장소 기준 상대 경로(`storage_path`)와 메타데이터만 저장한다.
+2. 문서 간 참조는 문서 ID 필드로 표현하고, 참조 대상의 존재와 일치 여부는 Service에서 검증한다.
+3. 필드 이름과 값은 `src/models.py`의 정의를 따른다.
+4. 기록성 데이터(검토 기록, 변경 이력, 처리 결과)는 수정하지 않고 새 문서로 추가해 이전 기록을 보존한다.
+5. 저장 시각(`created_at`, `updated_at`, `assigned_at`)은 Firestore 서버 시각(`SERVER_TIMESTAMP`)으로 넣는다. 처리 실행 시각(`started_at`, `completed_at`)만 앱에서 측정한 값을 쓴다.
+6. 여러 문서의 일관성이 필요한 작업은 트랜잭션 또는 일괄 쓰기(batch)로 처리한다(6절).
 
 ---
 
-### 2. Firestore 컬렉션 구성
+### 2. 컬렉션 구성
 
-| 컬렉션 | 문서 ID | 주요 필드 | 담당 Repository |
+| 컬렉션 | 문서 ID | 용도 | 담당 Repository |
 | --- | --- | --- | --- |
-| `users` | Firebase UID | name, role, department_id, last_login_at, created_at, updated_at | `user.py` |
-| `departments` | 진료과 ID | name | `department.py` |
-| `patients` | 환자 ID | name, birth_date, sex, created_at, updated_at | `patient.py` |
-| `cases` | 케이스 ID | patient_id, department_id, exam_type, exam_info, exam_at, created_by, status, memo, review_records, created_at, updated_at | `case.py`, `review.py` |
-| `case_assignees` | 접근 권한별 고유 ID | case_id, user_uid, access_type, assigned_at | `review.py` |
-| `process_types` | 알고리즘 ID | name, description | `processing.py` |
-| `processing_results` | 처리 결과 ID | case_id, process_type_id, performed_by, input_file_id, parameters, status, roi, statistics, created_at, started_at, completed_at | `processing.py` |
-| `files` | 파일 ID | case_id, processing_result_id, kind, original_name, storage_path, content_type, size_bytes, uploaded_by, created_at | `image.py` |
+| `users` | Firebase UID | 사용자 이름·역할·소속 진료과 | `user.py` |
+| `departments` | 진료과 ID | 진료과 이름 | `department.py` |
+| `patients` | 환자 ID | 모의 환자 정보 | `patient.py` |
+| `cases` | `C-0001` 형식 순번 | 검사(케이스)와 현재 상태 | `case.py`, `review.py`(상태만) |
+| `counters` | `cases` | 케이스 ID 순번 | `case.py` |
+| `case_assignees` | 케이스 ID | 케이스의 현재 검토 담당자 1명 | `review.py` |
+| `review_records` | 자동 생성 ID(UUID) | 검토 메모·리포트 | `review.py` |
+| `case_history` | 자동 생성 ID(UUID) | 담당자·상태 변경 이력 | `review.py` |
+| `processing_results` | 자동 생성 ID(UUID) | 영상처리 실행 기록, ROI 분석 결과 | `processing.py` |
+| `files` | 자동 생성 ID(UUID) | 원본·결과 영상 파일 메타데이터 | `image.py`, `processing.py`(결과 파일 일괄 저장) |
 
-위 Repository 이름은 모두 `src/repositories/`를 기준으로 한다.
+Repository 이름은 `src/repositories/` 기준이다. 사용자·진료과·환자 문서는 시연용 모의 데이터로 미리 준비하며, 앱에는 이 세 컬렉션의 등록·수정 기능이 없다.
+
+---
 
 ### 3. 컬렉션별 세부 설계
 
 #### 3.1 `users`
 
-**문서 ID:** Firebase Authentication UID
+**문서 ID:** Firebase Authentication UID (`models.User`)
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
 | name | String | 사용자 이름 |
-| role | String | `ADMIN`, `REVIEWER`, `REGISTRAR` |
-| department_id | String / Null | 소속 진료과 ID |
-| last_login_at | Timestamp / Null | 마지막 로그인 |
+| role | String | `REGISTRAR`, `REVIEWER`, `ADMIN` (`UserRole`) |
+| department_id | String / Null | 소속 진료과 ID. 케이스 등록 시 등록자의 진료과로 사용 |
+| last_login_at | Timestamp / Null | 마지막 로그인 (모델 정의, 앱에서 갱신하지 않음) |
 | created_at | Timestamp | 생성 시간 |
 | updated_at | Timestamp | 수정 시간 |
 
-조회 전용 권한은 전역 역할이 아니라 케이스별 접근 권한으로 관리한다.
+| 역할 | 의미 |
+| --- | --- |
+| REGISTRAR | 등록 담당자: 케이스 등록·수정, 원본 영상 업로드 |
+| REVIEWER | 검토 담당자: 배정된 케이스의 검토·영상처리·기록 작성 |
+| ADMIN | 관리자: 검토 담당자 배정, 전체 케이스 조회 |
 
-`REGISTRAR`는 `src/models.py`의 `UserRole`에 정의되어 있어 유지한다. 권한 규칙은 미정이다(8절).
+이 세 값 외의 역할을 가진 사용자는 로그인할 수 없다(`access_policy.get_current_user`).
 
 #### 3.2 `departments`
 
-**문서 ID:** 진료과 ID
+**문서 ID:** 진료과 ID (`models.Department`)
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
@@ -99,299 +80,296 @@ v1.2 설계와 이미 작성된 코드(`src/models.py`)가 다른 부분을 **�
 
 #### 3.3 `patients`
 
-**문서 ID:** 환자 ID
+**문서 ID:** 환자 ID(환자번호) (`models.Patient`)
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
 | name | String | 모의 환자 이름 |
-| birth_date | String | 생년월일, YYYY-MM-DD |
-| sex | String | 성별 (허용 값 미정) |
+| birth_date | String | 생년월일 `YYYY-MM-DD`. 화면에서 나이를 계산 |
+| sex | String | 성별. `M`/`F` 사용 (화면은 `MALE`/`FEMALE`, `남`/`여`도 인식) |
 | created_at | Timestamp | 등록 시간 |
 | updated_at | Timestamp | 수정 시간 |
 
+실제 환자 개인정보는 사용하지 않는다.
+
 #### 3.4 `cases`
 
-**문서 ID:** 케이스 ID
+**문서 ID:** 등록 순번 `C-0001`, `C-0002`, … (`repositories/case.format_case_id`) (`models.Case`)
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
 | patient_id | String | 환자 ID |
-| department_id | String | 담당 진료과 ID |
-| exam_type | String | 검사 종류 |
-| exam_info | String | 검사 부가 정보 |
-| exam_at | Timestamp | 검사 일시 (정렬·기간 필터에 사용) |
-| created_by | String | 케이스 등록자 UID |
-| status | String | 현재 검토 상태 |
-| memo | String | 기존 공용 메모(선택) |
-| review_records | Array of Map | 검토 메모와 리포트 기록 |
-| created_at | Timestamp | 등록 시간 |
-| updated_at | Timestamp | 수정 시간 |
+| department_id | String | 진료과 ID (등록자의 소속 진료과) |
+| exam_type | String | 검사 장비: `CT`, `MR`, `CR`, `US` 중 하나 (화면 선택값) |
+| exam_info | String | 검사명 (최대 100자) |
+| created_by | String | 등록자 UID |
+| status | String | 검토 상태 (`CaseStatus`) |
+| dicom_meta | Map / 없음 | DICOM 촬영 정보 (선택, `DicomMeta`). 현재 등록 시 저장하지 않으며, 있으면 뷰어가 `view_position`을 읽음 |
+| created_at | Timestamp | 등록 시간 (목록 정렬·등록일 기간 필터 기준, 기간은 한국 날짜) |
+| updated_at | Timestamp | 수정 시간 (검사 수정·상태 변경 시 갱신) |
 
-**상태값** (`src/models.py`의 `CaseStatus`)
+검사일(`exam_at`)은 저장하지 않고 등록일(`created_at`)만 사용한다(2026-12-02 팀 결정).
 
-| 값 | 의미 |
+**상태값** (`CaseStatus`)
+
+| 값 | 의미 | 변경 주체 |
+| --- | --- | --- |
+| 미배정 | 등록 직후 초기 상태 | 케이스 등록 |
+| 배정 완료 | 검토 담당자가 배정됨 | 관리자 첫 배정 |
+| 검토 중 | 담당자가 검토를 시작함 | 배정된 검토 담당자 |
+| 검토 완료 | 리포트 작성 후 검토를 완료함 | 배정된 검토 담당자 |
+
+```text
+미배정 ──(배정)──▶ 배정 완료 ──(검토 시작)──▶ 검토 중 ──(검토 완료, 리포트 1건 이상)──▶ 검토 완료
+                    └─(재배정: 담당자만 교체, 상태 유지)
+```
+
+- 검사 수정(검사명·원본 영상)은 등록자 본인이 `미배정` 상태에서만 할 수 있다.
+- 재배정은 `배정 완료` 상태에서만 할 수 있다.
+- 상태 변경은 `case_history`의 `STATUS_CHANGED` 이력과 함께 한 트랜잭션으로 저장한다(6절).
+
+**DICOM 메타데이터 구조** (`DicomMeta`, 모든 항목 선택)
+
+| 키 | 설명 |
 | --- | --- |
-| 검토 대기 | 케이스 접수. 등록 시 초기 상태 |
-| 검토 중 | 담당자가 검토를 시작함 |
-| 검토 완료 | 검토 완료 |
+| modality, body_part_examined, view_position | 촬영 방식, 촬영 부위, 촬영 방향 |
+| study_date, study_time | 검사 날짜·시각 원문 |
+| rows, columns, pixel_spacing | 영상 크기, 픽셀 간격(mm) |
+| photometric_interpretation, bits_allocated, bits_stored | 회색조 방식, 비트 수 |
 
-담당자 배정은 별도 상태값으로 표현하지 않는다. `case_assignees`의 `assigned_{case_id}` 문서가 있으면 배정된 케이스로 판단한다.
+#### 3.5 `counters`
 
-예: "검토 대기 목록(REV-01)" = `status == "검토 대기"`이고 담당자 배정 문서가 있는 케이스
+**문서 ID:** `cases`
 
-**검토 기록 구조**
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| next | Number | 다음에 발급할 케이스 순번 (첫 등록 때 자동 생성, 1부터) |
 
-```
-{
-  "review_records": [
-    {
-      "record_id": "REV001",
-      "type": "MEMO",
-      "content": "원본 영상 검토 완료",
-      "author_uid": "UID002",
-      "created_at": "2026-11-17T10:00:00+09:00"
-    }
-  ]
-}
-```
+케이스 생성과 순번 증가를 한 트랜잭션으로 처리해 동시에 등록해도 번호가 겹치지 않는다. 해당 번호의 케이스가 이미 있으면 다음 번호를 사용하고 덮어쓰지 않는다.
 
-실제 날짜 데이터는 Firestore Timestamp로 저장한다.
+#### 3.6 `case_assignees`
 
-검토 메모와 리포트는 `review_records`를 기준으로 관리한다. 기존 `memo` 필드는 필요할 때만 최신 요약용으로 사용하며 중복 기록을 피한다.
+**문서 ID:** 케이스 ID (케이스당 현재 담당자 1명) (`models.CaseAssignment`)
 
-#### 3.5 `case_assignees`
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| user_id | String | 배정된 검토 담당자 UID |
+| assigned_by | String | 배정한 관리자 UID |
+| assigned_at | Timestamp | 배정 시간 |
 
-**문서 ID:** 케이스와 사용자 접근 유형을 구분하는 고유 ID
+- 문서가 없으면 미배정이다. 재배정은 같은 문서를 새 담당자로 교체하고, 이전 담당자는 `case_history`에 남는다.
+- 검토 담당자의 케이스 조회·영상처리·검토 권한은 이 문서의 `user_id`로 판단한다.
+
+#### 3.7 `review_records`
+
+**문서 ID:** 검토 기록 ID (UUID) (`models.ReviewRecord`)
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
 | case_id | String | 케이스 ID |
-| user_uid | String | 사용자 UID |
-| access_type | String | ASSIGNED 또는 READ_ONLY |
-| assigned_at | Timestamp | 배정·권한 부여 시간 |
+| kind | String | `MEMO` 또는 `REPORT` (`ReviewKind`) |
+| content | String | 내용 |
+| author_id | String | 작성자 UID |
+| file_id | String / Null | 메모를 남긴 원본 영상 ID (리포트는 Null) |
+| processing_result_id | String / Null | 메모를 남긴 처리 결과 ID (원본 영상 메모·리포트는 Null) |
+| created_at | Timestamp | 작성 시간 |
+| updated_at | Timestamp | 수정 시간 (작성 시간과 같음) |
 
-**접근 유형**
+- 메모는 원본 영상 또는 그 영상의 처리 결과에 연결하고, 리포트는 케이스 전체에 대해 작성한다.
+- `검토 중` 상태에서 배정된 검토 담당자만 작성할 수 있다.
+- 수정도 기존 문서를 덮어쓰지 않고 새 문서로 추가하며, 화면은 가장 최근 기록과 이전 기록을 함께 보여 준다.
 
-- `ASSIGNED`: 검토 담당자로 배정
-- `READ_ONLY`: 조회만 허용
+#### 3.8 `case_history`
 
-`access_type`의 `ASSIGNED`는 케이스별 접근 유형이며, 케이스 상태값이 아니다.
-
-케이스당 검토 담당자를 한 명으로 제한할 경우, 담당자 배정 문서는 케이스별로 고정된 ID를 사용한다.
-
-예시:
-
-```
-case_assignees/
-  assigned_CASE001
-  readonly_CASE001_UID003
-```
-
-담당자 배정·변경은 기존 담당자와 새로운 담당자의 상태가 일관되도록 트랜잭션으로 처리한다.
-
-#### 3.6 `process_types`
-
-**문서 ID:** 알고리즘 식별자
-
-| 필드 | 타입 | 설명 |
-| --- | --- | --- |
-| name | String | 알고리즘 이름 |
-| description | String | 알고리즘 설명 |
-
-명암 개선, 노이즈 제거, 경계 검출 등 3종 이상의 영상처리 알고리즘을 등록한다.
-
-#### 3.7 `processing_results`
-
-**문서 ID:** 처리 실행 ID
+**문서 ID:** 이력 ID (UUID) (`models.CaseHistory`)
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
 | case_id | String | 케이스 ID |
-| process_type_id | String | 알고리즘 ID |
-| performed_by | String | 수행자 UID |
-| input_file_id | String | 입력 이미지 ID (ROI 분석 대상 파일) |
-| parameters | Map | 실행 설정값 |
-| status | String | 처리 상태 |
-| roi | Map / Null | ROI 영역. Null이면 전체 이미지 |
-| statistics | Map / Null | ROI 분석 통계 |
-| created_at | Timestamp | 기록 생성 시간 |
-| started_at | Timestamp / Null | 실행 시작 시간 |
-| completed_at | Timestamp / Null | 완료 시간 |
+| kind | String | `ASSIGNMENT_CHANGED` 또는 `STATUS_CHANGED` (`HistoryKind`) |
+| before_value | String / Null | 변경 전 값 (상태명 또는 담당자 UID, 최초 배정이면 Null) |
+| after_value | String / Null | 변경 후 값 |
+| changed_by | String | 변경한 사용자 UID |
+| created_at | Timestamp | 변경 시간 |
 
-**파라미터 예시**
+배정 이력 저장이 실패하면 화면 세션에 보관했다가 다음 배정 때 다시 저장한다. 같은 이력 ID가 이미 있으면 저장된 것으로 본다.
 
-```
+#### 3.9 `processing_results`
+
+**문서 ID:** 처리 결과 ID (UUID) (`models.ProcessingResult`)
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| case_id | String | 케이스 ID |
+| processing_type_id | String | 알고리즘: `CLAHE`, `Median`, `Canny`, `Segmentation` |
+| algorithm_version | String | 알고리즘 버전 (`1`, 폐 분할은 CXAS 모델 버전) |
+| parameters | Map | 실행 당시 설정값 |
+| performed_by | String | 실행한 검토 담당자 UID |
+| input_file_id | String | 입력 원본 영상 ID (`files`) |
+| status | String | `PENDING`, `RUNNING`, `COMPLETED`, `FAILED` 중 하나. 현재는 저장한 결과만 기록하므로 `COMPLETED` |
+| roi | Map / Null | ROI 영역 (원본 픽셀 좌표). Null이면 ROI 없음 |
+| statistics | Map / Null | ROI 분석 통계 (원본 영상의 ROI 영역 기준) |
+| error_message | String / Null | 실패 사유 |
+| created_at | Timestamp | 저장 시간 |
+| started_at | Timestamp | 처리 시작 시간 |
+| completed_at | Timestamp | 처리 완료 시간 |
+
+**알고리즘별 파라미터**
+
+| 알고리즘 | 영역 | 파라미터 (허용 범위) |
+| --- | --- | --- |
+| CLAHE | 명암 개선 | `clip_limit` (0.1~10), `tile_grid_size` (4, 8, 16) |
+| Median | 노이즈 제거 | `kernel_size` (3~15 홀수) |
+| Canny | 경계 검출 | `low_threshold`, `high_threshold` (0~255, 하한 < 상한) |
+| Segmentation | 폐 분할 (특화 기능) | `threshold` (0~1 사이), `output` (`masked` 또는 `mask`) |
+
+**ROI 분석 기록** (`ROI`, `ROIStatistics`)
+
+```json
 {
-  "parameters": {
-    "kernel_size": 5,
-    "sigma": 1.5
-  }
-}
-```
-
-**ROI 분석 기록** (`src/models.py`의 `ROI`, `ROIStatistics`)
-
-```
-{
-  "roi": {
-    "x": 100,
-    "y": 150,
-    "width": 200,
-    "height": 200
-  },
+  "roi": { "x": 100, "y": 150, "width": 200, "height": 200 },
   "statistics": {
     "mean": 128.5,
     "variance": 32.4,
-    "histogram": [12, 40, 85, ...],
-    "bin_edges": [0.0, 16.0, 32.0, ...]
+    "histogram": [12, 40, 85],
+    "bin_edges": [0.0, 16.0, 32.0, 48.0]
   }
 }
 ```
 
-- ROI 좌표는 화면 확대 좌표가 아닌 원본 이미지의 픽셀 좌표를 사용한다.
-- ROI 분석 대상 파일은 `input_file_id`로 연결한다.
-- 분석자는 `performed_by`, 분석 시간은 `completed_at`으로 확인한다.
+- 처리 실행은 먼저 미리보기로 보여 주고, 사용자가 저장할 때 처리 결과 문서와 결과 파일을 함께 기록한다.
+- 저장할 때마다 새 문서를 만들어 이전 실행 결과를 보존한다. 처리 이력은 원본 영상별로 최신순 조회한다.
+- 알고리즘 목록은 `services/processing.py`의 코드에 정의한다(별도 컬렉션을 두지 않음).
 
-처리 상태는 `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`를 사용한다(`ProcessingStatus`).
+#### 3.10 `files`
 
-각 처리 실행은 별도 문서로 저장하여 이전 실행 결과를 보존한다.
-
-#### 3.8 `files`
-
-**문서 ID:** 파일 ID
-
-필드 구조는 `src/models.py`의 `FileInfo`를 따른다.
+**문서 ID:** 파일 ID (UUID). 결과 파일은 처리 결과 ID와 같은 값 (`models.FileInfo`)
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
 | case_id | String | 케이스 ID |
 | processing_result_id | String / Null | 원본이면 Null, 결과 파일이면 처리 결과 ID |
-| kind | String | `ORIGINAL` 또는 `RESULT` |
-| original_name | String | 업로드 당시 파일명 |
-| storage_path | String | 파일 저장소 기준 상대 경로 |
-| content_type | String | MIME 타입 (예: image/png) |
-| size_bytes | Number | 파일 크기 |
-| uploaded_by | String | 업로드한 사용자 UID |
+| kind | String | `ORIGINAL` 또는 `RESULT` (`FileKind`) |
+| original_name | String | 업로드 당시 파일명 (결과 파일은 `{처리 결과 ID}.png`) |
+| storage_path | String | 저장소 기준 상대 경로 `cases/{case_id}/files/{file_id}.{ext}` |
+| content_type | String | `image/png`, `image/jpeg`, `application/dicom` |
+| size_bytes | Number | 파일 크기 (최대 20MB) |
+| sha256 | String | 원본 파일 내용의 SHA-256. 원본에만 저장, 같은 영상의 중복 등록 방지 |
+| uploaded_by | String | 업로드(처리)한 사용자 UID |
 | created_at | Timestamp | 등록 시간 |
 
-**문서 예시**
-
-```
-{
-  "case_id": "CASE001",
-  "processing_result_id": null,
-  "kind": "ORIGINAL",
-  "original_name": "sample.png",
-  "storage_path": "cases/CASE001/files/FILE001.png",
-  "content_type": "image/png",
-  "size_bytes": 245760,
-  "uploaded_by": "UID001",
-  "created_at": "2026-11-17T09:00:00+09:00"
-}
-```
-
-`storage_path` 형식은 `cases/{case_id}/files/{file_id}.{ext}`이며, 실제 경로는 `FILE_STORAGE_ROOT`와 결합해 만든다. 2단계(Firebase Storage)에서도 같은 형식을 사용하는 것을 기본안으로 한다.
-
-이미지 가로·세로 크기(`width`, `height`) 저장 여부는 미정이다(8절). 저장하지 않으면 필요할 때 이미지를 디코딩해 구한다.
-
-히스토그램은 저장된 이미지와 ROI 범위를 사용해 다시 계산하는 것을 기본으로 한다.
+- 허용 확장자는 `png`, `jpg`, `jpeg`, `dcm`이다. DICOM 원본은 변환하지 않고 그대로 저장한다.
+- 결과 영상은 PNG로 저장하며 원본을 덮어쓰지 않는다.
+- 가로·세로 크기는 저장하지 않고 필요할 때 영상을 디코딩해 구한다.
 
 ---
 
 ### 4. 데이터 관계 및 검증 규칙
 
-| 데이터 관계 | 검증 사항 |
+```text
+departments ◀── users ──(user_id)── case_assignees ──(문서 ID)──▶ cases ◀── patients
+                                                                   ▲
+              review_records · case_history · processing_results · files ──(case_id)
+processing_results ──(input_file_id)──▶ files(ORIGINAL)
+files(RESULT) ──(processing_result_id)──▶ processing_results
+review_records ──(file_id, processing_result_id)──▶ files, processing_results
+```
+
+| 관계 | 검증 (Service) |
 | --- | --- |
-| 사용자 → 진료과 | 존재하는 진료과 ID인지 확인 |
-| 케이스 → 환자 | 존재하는 모의 환자인지 확인 |
-| 케이스 → 사용자 | 등록자가 유효한 사용자인지 확인 |
-| 케이스 담당자 → 사용자·케이스 | 두 문서의 존재와 접근 권한 확인 |
-| 처리 결과 → 입력 파일 | 입력 파일이 실제로 해당 케이스에 속하는지 확인 |
-| 결과 파일 → 처리 결과 | 결과 파일과 실행 기록이 동일한 케이스에 속하는지 확인 |
-| ROI 분석(처리 결과) → 입력 파일 | `input_file_id` 파일과 해당 케이스의 일치 여부, ROI 범위가 이미지 크기 안인지 확인 |
+| 케이스 → 환자·진료과 | 등록 시 두 문서가 존재하는지 확인 |
+| 배정 → 사용자 | 배정 대상이 `REVIEWER` 역할인지, 화면에서 본 기존 담당자가 실제 담당자와 같은지 확인 |
+| 처리 결과 → 원본 파일 | 입력 파일이 해당 케이스의 `ORIGINAL`인지 확인 |
+| 결과 파일 → 처리 결과 | 같은 케이스, `RESULT`, `processing_result_id` 일치 확인 후 함께 저장 |
+| 검토 기록 → 영상·처리 결과 | 메모의 영상이 해당 케이스 원본인지, 처리 결과가 그 원본의 `COMPLETED` 결과인지 확인 |
+| 원본 영상 삭제 | 처리 결과가 있는 영상과 케이스의 마지막 영상은 삭제 거부 |
 
-Firestore에는 관계형 DB의 외래키 제약조건이 없으므로 이러한 검사는 Service 계층에서 처리한다.
-
-### 5. 기존 Repository와 데이터 연결
-
-| 파일 | 담당 데이터 | 주요 작업 |
-| --- | --- | --- |
-| `repositories/user.py` | users | 사용자 조회, 역할 확인·변경 |
-| `repositories/department.py` | departments | 진료과 존재 여부 확인, 진료과 조회 |
-| `repositories/patient.py` | patients | 환자 존재 여부 확인, 환자 조회 |
-| `repositories/case.py` | cases | 케이스 생성, 목록 및 검색 |
-| `repositories/image.py` | files | 원본·결과 파일 정보 저장·조회 |
-| `repositories/processing.py` | process_types, processing_results | 알고리즘 정보, 처리 결과, ROI 분석 기록(`roi`·`statistics`) 저장·조회 |
-| `repositories/review.py` | case_assignees, cases의 상태·검토 기록 | 담당자 배정, 검토 상태, 메모·리포트 저장 |
-| `repositories/file_storage.py` | 파일 저장소 (1단계 로컬, 2단계 Firebase Storage) | 파일 저장·읽기·삭제 |
-
-`cases`는 둘 이상의 Repository에서 일부 필드를 수정한다.
-
-따라서 서로 다른 데이터 영역을 덮어쓰지 않도록 **담당 필드만 갱신하는 방식**으로 구현한다.
-
-예를 들어 검토 상태 변경은 `cases.status`와 `cases.updated_at`을 갱신한다. 문서 전체를 재작성하지 않도록 한다.
-
-`files`는 `repositories/image.py`만 접근한다. 영상처리 모듈이 결과 파일을 저장할 때도 `repositories/image.py`와 `repositories/file_storage.py`의 함수를 호출한다.
-
-### 6. 공통 데이터 규칙
-
-1. 사용자 식별자는 Firebase UID를 사용한다.
-2. 컬렉션 이름과 필드 이름은 모든 모듈에서 동일하게 사용하며, `src/models.py`의 정의를 따른다.
-3. 시간 데이터는 Firestore Timestamp를 사용한다.
-4. 케이스 상태와 접근 유형은 정해진 값만 허용한다.
-5. 이미지 바이너리는 Firestore에 저장하지 않는다.
-6. 원본 파일과 처리 결과 파일을 구분하며, 원본을 처리 결과로 덮어쓰지 않는다.
-7. 복잡한 이력 검색 기능은 이번 구현 범위에서 제외한다.
-8. 권한 검사는 Service 계층에서 일관되게 수행한다. 파일 다운로드도 케이스 접근 권한을 확인한다.
-
-### 7. 설계의 제한 사항
-
-- `review_records`는 배열로 저장하므로 개별 기록 검색과 무제한 누적에 적합하지 않다.
-- 소규모 시연 데이터를 대상으로 기록 수와 크기를 제한한다.
-- Firestore 문서별 최대 크기 제한을 고려한다.
-- 파일 저장소 저장과 Firestore 문서 저장은 별개의 작업이므로 일부 실패 시 정리 처리가 필요하다.
-- 실제 운영 수준의 변경 감사 로그와 복잡한 이력 관리는 구현하지 않는다.
-
-### 8. 미결정 사항
-
-| 항목 | 내용 | 영향 모듈 |
-| --- | --- | --- |
-| `width`·`height` 저장 | `FileInfo`에 추가할지 여부 | 영상 관리, 뷰어, ROI 검증 |
-| 원본 ROI 단독 분석 기록 | 영상처리 없이 ROI만 분석하는 경우 `processing_results` 기록 방식 | 영상처리 |
-| 처리 관련 필드명 | 설계 `process_type_id` vs `models.py`의 `processing_type_id`, `algorithm_version`, `error_message`, `ProcessingType.version` | 영상처리 |
-| `REGISTRAR` 권한 | 역할별 허용 기능 | 인증·권한 |
-| `sex` 허용 값 | 환자 성별 값 목록 | 케이스 |
-| Firebase Storage 전환 | 전환 시점과 버킷 경로 규칙 | 영상 관리 |
-
-### 9. 최종 설계 요약
-
-**Firestore 컬렉션: 8개**
-
-- users
-- departments
-- patients
-- cases
-- case_assignees
-- process_types
-- processing_results
-- files
-
-**추가 컬렉션: 없음**
-
-**파일 저장:** 1단계 로컬 `data/storage/` → 2단계 Firebase Storage
-
-**인증:** Firebase Authentication
-
-**공통 데이터 구조:** `src/models.py`
-
-**데이터 접근:** `src/repositories/`
-
-**업무 규칙과 권한 검사:** `src/services/`
+Firestore에는 외래키 제약이 없으므로 위 검사는 모두 Service 계층에서 수행한다.
 
 ---
 
-**문서 상태:** 팀 합의용 개정안 v1.3
+### 5. Repository와 데이터 연결
 
-**기준:** 팀 프로젝트 파일 구조 + 기존 Firestore 최소 설계 + `src/models.py`
+| 파일 | 담당 데이터 | 주요 작업 |
+| --- | --- | --- |
+| `repositories/user.py` | users | 사용자 조회, 검토 담당자 목록 |
+| `repositories/department.py` | departments | 진료과 존재 확인, 조회 |
+| `repositories/patient.py` | patients | 환자 존재 확인, 단건·일괄 조회 |
+| `repositories/case.py` | cases, counters | 케이스 생성(순번 발급), 필드 수정, 목록·검색 |
+| `repositories/review.py` | case_assignees, review_records, case_history, cases.status | 담당자 배정, 메모·리포트, 변경 이력, 상태 변경, 서버 시각 조회 |
+| `repositories/processing.py` | processing_results, files(결과) | 처리 결과 저장·조회, 결과 파일 메타데이터와 일괄 저장 |
+| `repositories/image.py` | files | 파일 메타데이터 저장·조회·삭제, SHA-256 중복 조회 |
+| `repositories/file_storage.py` | 파일 저장소 | 실제 파일 저장·읽기·삭제 |
 
-**설계 원칙:** 기존 기능과 데이터 영역을 유지하면서 구조 변경 최소화
+`cases`는 `case.py`(등록·검사 수정)와 `review.py`(상태)가 나누어 갱신한다. 문서 전체를 덮어쓰지 않고 담당 필드만 `update`한다.
+
+---
+
+### 6. 트랜잭션과 일괄 쓰기
+
+| 작업 | 방식 | 보장 내용 |
+| --- | --- | --- |
+| 케이스 등록 | 트랜잭션 | 순번 읽기 → 케이스 생성 → 순번 증가. 동시 등록 시 번호 중복 방지 |
+| 검사 수정 | 트랜잭션 | 최신 케이스가 여전히 본인 등록·`미배정`인지 확인 후 수정. 그사이 배정되면 거절 |
+| 상태 변경 | 트랜잭션 | 현재 상태가 예상한 이전 상태일 때만 변경하고 `STATUS_CHANGED` 이력을 함께 생성 |
+| 처리 결과 저장 | 일괄 쓰기 | `processing_results` 문서와 결과 `files` 문서를 함께 생성 |
+| 신규 기록 | `create` | 같은 ID 문서가 있으면 `ConflictError` (덮어쓰기 방지) |
+
+파일 저장소와 Firestore는 하나의 트랜잭션으로 묶을 수 없으므로 다음과 같이 정리한다.
+
+- 원본 업로드: 파일 저장 후 메타데이터 저장이 실패하면 저장한 파일을 삭제한다.
+- 결과 저장: 같은 경로에 같은 내용의 PNG가 이미 있으면 재시도로 보고 이어서 메타데이터를 저장한다.
+- 원본 삭제: 메타데이터를 먼저 지우고 파일을 지운다. 파일 삭제가 실패하면 로그만 남긴다.
+
+---
+
+### 7. 공통 데이터 규칙
+
+1. 사용자 식별자는 Firebase UID를 사용한다.
+2. 컬렉션·필드 이름과 허용 값은 `src/models.py`의 정의를 모든 모듈에서 동일하게 사용한다.
+3. 시간은 Firestore Timestamp로 저장하고, 화면 표시와 등록일 필터는 한국 시간(UTC+9) 기준이다.
+4. 이미지 바이너리는 Firestore에 저장하지 않는다.
+5. 원본과 결과 파일을 `kind`로 구분하고, 원본을 처리 결과로 덮어쓰지 않는다.
+6. 목록 정렬과 기간 조건은 Python에서 처리해 복합 색인 없이 동작한다.
+7. 모든 조회·저장 전에 Service에서 권한을 검사하며, 파일 다운로드도 케이스 접근 권한을 확인한다.
+8. Firestore 장애는 `StorageError`, 중복은 `ConflictError`, 없는 데이터는 `NotFoundError`로 통일한다.
+
+---
+
+### 8. 설계의 제한 사항
+
+- 목록 화면은 케이스마다 담당자 문서를 한 번씩 조회하므로 케이스 수가 많으면 느려진다.
+- 등록일 기간 필터와 정렬을 Python에서 하므로 대량 데이터에는 적합하지 않다(소규모 시연 기준).
+- 파일 저장과 Firestore 저장은 원자적이지 않아, 정리 단계까지 실패하면 고아 파일이 남을 수 있다.
+- 로그인 세션은 서버 메모리에 보관하므로 앱을 재시작하면 다시 로그인해야 한다(Firestore에 저장하지 않음).
+- 조회 전용(READ_ONLY) 접근 권한은 구현하지 않았다.
+
+---
+
+### 9. 미결정 사항
+
+| 항목 | 내용 | 영향 모듈 |
+| --- | --- | --- |
+| 파일 저장소 | 배포 환경의 저장 위치 (현재 `FILE_STORAGE_ROOT` 기준 로컬 경로) | 영상 관리, 배포 |
+| `dicom_meta` 저장 | 모델은 정의되어 있으나 등록 시 저장하지 않음 | 케이스 등록, 뷰어 |
+| ROI 단독 분석 기록 | 영상처리 없이 원본 ROI만 분석한 결과는 저장하지 않음 | 영상처리 |
+| `users` 시간 필드 | `last_login_at` 등은 앱에서 갱신하지 않음 | 인증 |
+
+---
+
+### 10. v1.3 대비 변경 사항
+
+| 항목 | v1.3 | v2.0 (최종 구현) |
+| --- | --- | --- |
+| 컬렉션 | 8개 고정, 추가 금지 | 10개: `counters`, `review_records`, `case_history` 추가, `process_types` 미사용 |
+| 케이스 ID | 자동 ID | `C-0001` 순번 (`counters`) |
+| 케이스 상태 | `검토 대기` / `검토 중` / `검토 완료` | `미배정` / `배정 완료` / `검토 중` / `검토 완료` |
+| 배정 판단 | `assigned_{case_id}` 문서 존재 | 상태값 `배정 완료` + `case_assignees/{case_id}` 문서 |
+| 배정 필드 | `user_uid`, `access_type`(ASSIGNED/READ_ONLY) | `user_id`, `assigned_by` (조회 전용 없음) |
+| 검토 기록 | `cases.review_records` Array | `review_records` 컬렉션 (영상·처리 결과 연결) |
+| 변경 이력 | 없음 | `case_history` 컬렉션 |
+| 케이스 필드 | `exam_at`, `memo`, `review_records` | 세 필드 삭제, `dicom_meta`(선택) 추가 |
+| 처리 결과 필드 | `process_type_id` | `processing_type_id`, `algorithm_version`, `error_message` |
+| 알고리즘 정의 | `process_types` 컬렉션 | `services/processing.py` 코드 (폐 분할 추가) |
+| 파일 필드 | 기본 메타데이터 | `sha256` 추가 (중복 등록 방지) |
+| 허용 확장자 | png, jpg, jpeg | `dcm` 추가 |
